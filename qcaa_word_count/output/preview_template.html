@@ -595,16 +595,16 @@ body.offline .table-choices { display: none; }
 <span class="heading">heading</span>
 </div>
 
-{{banner_html}}
+<div id="banner-slot">{{banner_html}}</div>
 
-{{sections_html}}
-{{footnotes_html}}
-{{citations_html}}
+<div id="sections-slot">{{sections_html}}</div>
+<div id="footnotes-slot">{{footnotes_html}}</div>
+<div id="citations-slot">{{citations_html}}</div>
 
 <div class="panel">
   <h2><span class="badge badge-good">FINAL WORD COUNT</span></h2>
   <div class="final-count">{{total}}<small>words · about {{reading_minutes}} min read</small></div>
-  <dl class="stats-grid">{{stats_rows}}</dl>
+  <dl class="stats-grid" id="stats-rows">{{stats_rows}}</dl>
 </div>
 
 <!-- ============================================================
@@ -620,6 +620,8 @@ body.offline .table-choices { display: none; }
     Each row is one instance. Click <strong>Jump</strong> to scroll to it
     in the document, or tick the checkbox to bulk-treat it below.
     Rows disappear once you've decided on them.
+    If nothing is below 70%, the 25 lowest-confidence words are listed
+    instead, so you can always check the shakiest decisions.
   </p>
   <div class="list-toolbar">
     <label>Sort:
@@ -643,7 +645,7 @@ body.offline .table-choices { display: none; }
   </div>
   <div class="list-container" id="low-conf-list"></div>
   <p class="list-empty" id="low-conf-empty" style="display:none;">
-    All spans have confidence 70% or higher — nothing to review here.
+    Nothing left to show — every word in this list has been decided.
     Open <strong>Browse all words</strong> below to see every word.
   </p>
 </div>
@@ -685,7 +687,7 @@ body.offline .table-choices { display: none; }
 
 <div class="panel">
   <h2>Statistics <span class="badge badge-info">writing breakdown</span></h2>
-  {{statistics_html}}
+  <div id="statistics-slot">{{statistics_html}}</div>
 </div>
 
 <div class="panel">
@@ -693,7 +695,7 @@ body.offline .table-choices { display: none; }
   <div class="doc-body">{{body_html}}</div>
 </div>
 
-{{additional_panels}}
+<div id="tables-slot">{{additional_panels}}</div>
 
 <details>
 <summary>Notes on how this was produced</summary>
@@ -752,7 +754,7 @@ const SERVER_URL = {{server_url}};
   const copyBtn = document.getElementById('copy-btn');
   copyBtn.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(SUMMARY_JSON);
+      await navigator.clipboard.writeText(summaryText);
       copyBtn.textContent = '✅ Copied!';
       copyBtn.classList.add('copied');
       setTimeout(() => {
@@ -1008,7 +1010,7 @@ const SERVER_URL = {{server_url}};
   }
 
   const TABLE_BADGE_LABEL = {
-    count_all: 'counted whole',
+    count_all: 'counted (words only)',
     exclude_all: 'excluded whole',
     headers_only: 'headers only',
     unresolved: 'unresolved',
@@ -1037,12 +1039,20 @@ const SERVER_URL = {{server_url}};
 
   function classForTableSpan(el, choice) {
     if (choice === 'exclude_all') return 'exclude';
+    // "Count words" means the QCAA span rules still apply: words and units
+    // count, numbers/symbols/equations do not. `data-kind` carries that
+    // classification from the tool, because a table rendered in the
+    // "excluded whole" state has lost it in `data-rule`.
+    const kind = el.getAttribute('data-kind');
+    const countable = kind ? (kind === 'word' || kind === 'unit') : null;
     if (choice === 'headers_only') {
       const tr = el.closest('tr');
       const isHeader = tr && tr.getAttribute('data-header') === '1';
       if (!isHeader) return 'exclude';
     }
-    return restoreClass(el);
+    if (countable === null) return restoreClass(el);
+    if (!countable) return 'exclude';
+    return kind === 'unit' ? 'unit' : 'count';
   }
 
   function applyTableOverrideToDom(tableIndex, choice) {
@@ -1280,13 +1290,29 @@ const SERVER_URL = {{server_url}};
   }
 
   function applyCitationDom(text, on) {
-    const row = findRow('data-citation', text);
+    let row = null;
+    for (const el of document.querySelectorAll('li.decision-row[data-citation]')) {
+      if (el.getAttribute('data-citation') === text) { row = el; break; }
+    }
     if (!row) return;
     setStateLabel(row, on ? 'counted' : 'excluded');
     const btn = row.querySelector('[data-citation-choice]');
     if (btn) {
       btn.textContent = on ? '✓ Counts' : 'This counts';
       btn.classList.toggle('active', on);
+    }
+    // Recolour the citation where it appears in the document, using the
+    // word-level kind so numbers inside a counted citation stay excluded
+    // (the tool's rules still apply to them).
+    for (const el of document.querySelectorAll('span.span-toggle[data-citation]')) {
+      if (el.getAttribute('data-citation') !== text) continue;
+      if (overrides.has(el.getAttribute('data-span-id'))) continue;
+      el.classList.remove('count', 'exclude', 'citation', 'unit', 'flag',
+                          'region-ex');
+      if (!on) { el.classList.add('citation'); continue; }
+      const kind = el.getAttribute('data-kind');
+      el.classList.add(kind === 'unit' ? 'unit'
+                       : (kind === 'word' ? 'count' : 'exclude'));
     }
   }
 
@@ -1334,6 +1360,38 @@ const SERVER_URL = {{server_url}};
     applyTimer = setTimeout(doApply, 250);
   }
 
+  // ==========================================================
+  //  ANALYSIS REFRESH
+  //
+  //  The page is rendered once, but every number in it (statistics,
+  //  per-section words, table breakdown, the title-page mismatch
+  //  banner) depends on the decisions. The server returns freshly
+  //  rendered versions with each apply; swap them in so the analysis
+  //  never contradicts the headline total.
+  // ==========================================================
+  const ANALYSIS_SLOTS = {
+    banner: 'banner-slot',
+    stats_rows: 'stats-rows',
+    statistics: 'statistics-slot',
+    sections: 'sections-slot',
+    footnotes: 'footnotes-slot',
+    citations: 'citations-slot',
+    tables: 'tables-slot',
+  };
+  let summaryText = SUMMARY_JSON;
+
+  function applyAnalysis(html) {
+    if (!html) return;
+    for (const [key, id] of Object.entries(ANALYSIS_SLOTS)) {
+      const el = document.getElementById(id);
+      if (el && typeof html[key] === 'string') el.innerHTML = html[key];
+    }
+    if (typeof html.summary === 'string') summaryText = html.summary;
+    // The swapped panels are built from the server's state; re-apply the
+    // local choices so button highlights stay in step with them.
+    applySavedOverrides();
+  }
+
   async function doApply() {
     if (!SERVER_URL || inFlight) { queued = Boolean(SERVER_URL); return; }
     inFlight = true;
@@ -1347,6 +1405,7 @@ const SERVER_URL = {{server_url}};
       if (!data.ok) throw new Error(data.error || 'save failed');
       serverTotal = data.total;
       setSync('saved', 'saved · ' + data.total + ' words');
+      applyAnalysis(data.html);
       updateTotal();
     } catch (err) {
       setSync('error', 'not saved: ' + err.message);
@@ -1726,6 +1785,9 @@ const SERVER_URL = {{server_url}};
   //  LOW-CONFIDENCE + BROWSE-ALL LISTS
   // ==========================================================
   const LOW_CONF_THRESHOLD = 0.70;
+  // When nothing is below the threshold, the panel still lists the
+  // shakiest decisions: the N lowest-confidence spans in the document.
+  const LOW_CONF_FALLBACK_LIMIT = 25;
 
   // Build both master lists ONCE from the DOM.
   // Each entry is one instance (span) — not unique words.
@@ -1753,8 +1815,19 @@ const SERVER_URL = {{server_url}};
     }
     return list;
   }
-  const lowConfAll = buildMasterList(c => c < LOW_CONF_THRESHOLD);
   const everythingAll = buildMasterList(() => true);
+  const lowConfAll = everythingAll;
+  const lowConfBelow = everythingAll.filter(e => e.conf < LOW_CONF_THRESHOLD);
+
+  // The rows the low-confidence panel shows: everything below 70%, or —
+  // when the whole document is above 70% — the lowest-confidence words.
+  function lowConfPool() {
+    if (lowConfBelow.length) return lowConfBelow;
+    return lowConfAll
+      .slice()
+      .sort((a, b) => a.conf - b.conf || a.docIndex - b.docIndex)
+      .slice(0, LOW_CONF_FALLBACK_LIMIT);
+  }
 
   function currentDecisionClass(id) {
     const el = spanById(id);
@@ -1857,8 +1930,10 @@ const SERVER_URL = {{server_url}};
   const lowConfFilter = document.getElementById('low-conf-filter');
 
   function rebuildLowConfList() {
+    const pool = lowConfPool();
+    const fallback = lowConfBelow.length === 0;
     // Only spans that haven't been overridden yet
-    let visible = lowConfAll.filter(e => !overrides.has(e.id));
+    let visible = pool.filter(e => !overrides.has(e.id));
     visible = applyFilter(visible, lowConfFilter.value);
     visible = applySort(visible, lowConfSort.value);
 
@@ -1868,14 +1943,19 @@ const SERVER_URL = {{server_url}};
       lowConfCountEl.textContent = '';
     } else {
       lowConfEmpty.style.display = 'none';
-      lowConfCountEl.textContent = visible.length + ' of ' + lowConfAll.length + ' remaining';
+      lowConfCountEl.textContent = fallback
+        ? visible.length + ' lowest-confidence word(s)'
+        : visible.length + ' of ' + pool.length + ' remaining';
     }
     for (const entry of visible) {
       lowConfList.appendChild(makeRow(entry));
     }
 
-    const remaining = lowConfAll.filter(e => !overrides.has(e.id)).length;
-    if (remaining === 0) {
+    const remaining = pool.filter(e => !overrides.has(e.id)).length;
+    if (fallback) {
+      lowConfBadge.textContent = 'all above 70%';
+      lowConfBadge.className = 'badge badge-info';
+    } else if (remaining === 0) {
       lowConfBadge.textContent = 'all reviewed';
       lowConfBadge.className = 'badge badge-good';
     } else {

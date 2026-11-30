@@ -477,6 +477,204 @@ class TestBrowserDecisions(unittest.TestCase):
                 self.assertNotIn("version", json.load(f))
 
 
+class TestTableCountingModes(unittest.TestCase):
+    """Table answers must agree between the tool and the preview page."""
+
+    def _calc_docx(self, path):
+        """A table the classifier suggests excluding (calculation)."""
+        doc = DocxDocument()
+        doc.add_heading("Introduction", level=1)
+        table = doc.add_table(rows=2, cols=2)
+        table.cell(0, 0).text = "Mass"
+        table.cell(0, 1).text = "Force"
+        table.cell(1, 0).text = "5"
+        table.cell(1, 1).text = "98"
+        doc.save(path)
+
+    def test_include_all_counts_tables_despite_suggestions(self):
+        from qcaa_word_count.interactive import resolve_all
+        from qcaa_word_count.model import TableAnswer
+        from qcaa_word_count.pipeline import _prepare
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            self._calc_docx(path)
+            document = _prepare(path)
+            self.assertEqual(document.tables[0].suggestion.value, "raw_data")
+
+            # "Include everything" must not fall back to the table
+            # suggestion (which is exclude for a calculation table).
+            with contextlib.redirect_stdout(io.StringIO()):
+                resolve_all(document, auto_accept=True)
+            self.assertEqual(document.tables[0].answer, TableAnswer.COUNT_ALL)
+
+    def test_review_mode_keeps_table_suggestion(self):
+        from qcaa_word_count.pipeline import recompute_with_overrides
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            self._calc_docx(path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                document, _ = recompute_with_overrides(
+                    path, "review", {}, save=False, load=False,
+                )
+            self.assertEqual(document.tables[0].answer.value, "exclude_all")
+
+    def test_recompute_include_all_counts_tables(self):
+        from qcaa_word_count.model import TableAnswer
+        from qcaa_word_count.pipeline import recompute_with_overrides
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            self._calc_docx(path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                document, _ = recompute_with_overrides(
+                    path, "include-all", {}, save=False, load=False,
+                )
+            self.assertEqual(document.tables[0].answer, TableAnswer.COUNT_ALL)
+
+    def test_preview_marks_word_kind_on_excluded_table(self):
+        """Every span carries its word-level kind, whatever the table answer.
+
+        The browser needs this to recolour a table when the user clicks
+        "Count words": a whole-table exclusion rewrites data-rule to
+        T-EXCLUDE-ALL, losing the word/number distinction.
+        """
+        from qcaa_word_count.count import count_words
+        from qcaa_word_count.interactive import resolve_all
+        from qcaa_word_count.output.html import build_html_preview
+        from qcaa_word_count.pipeline import _prepare
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            self._calc_docx(path)
+            document = _prepare(path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                resolve_all(document, suggestions_only=True)
+            self.assertEqual(document.tables[0].answer.value, "exclude_all")
+            html_text = build_html_preview(document, count_words(document))
+            self.assertIn('data-kind="word"', html_text)
+            self.assertIn('data-kind="number"', html_text)
+            # The excluded table's spans keep their kind, not just a rule.
+            table_html = html_text.split('data-table-index="0"', 1)[1]
+            self.assertIn('data-kind="word"', table_html)
+
+    def test_save_failure_warns_instead_of_raising(self):
+        from qcaa_word_count.model import Document
+        from qcaa_word_count import pipeline
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            _make_docx(["One two."], path)
+            document = Document(filename="t.docx")
+            original = pipeline.save_decisions
+
+            def boom(*args, **kwargs):
+                raise PermissionError(13, "Permission denied", "t.json")
+
+            pipeline.save_decisions = boom
+            pipeline._SAVE_WARNING_SHOWN = False
+            try:
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    saved = pipeline._save_or_warn(document, path, 2)
+            finally:
+                pipeline.save_decisions = original
+            self.assertFalse(saved)
+            self.assertIn("Couldn't save your decisions", out.getvalue())
+
+
+class TestAnalysisRefresh(unittest.TestCase):
+    """The page's analysis must follow the count, not the first render."""
+
+    def _two_table_docx(self, path):
+        doc = DocxDocument()
+        doc.add_heading("Introduction", level=1)
+        doc.add_paragraph("Some prose here.")
+        table = doc.add_table(rows=2, cols=2)
+        table.cell(0, 0).text = "Mass"
+        table.cell(0, 1).text = "Force"
+        table.cell(1, 0).text = "5"
+        table.cell(1, 1).text = "98"
+        doc.save(path)
+
+    def test_fragments_refresh_after_a_table_change(self):
+        from qcaa_word_count.pipeline import (
+            _browser_apply_response, recompute_with_overrides,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            self._two_table_docx(path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                _, before = recompute_with_overrides(
+                    path, "review", {}, save=False, load=False,
+                )
+                _, after, response = _browser_apply_response(
+                    path, "review", {"tables": {"0": "count_all"}},
+                    save=False, load=False,
+                )
+            self.assertEqual(response["total"], after["total"])
+            self.assertGreater(after["total"], before["total"])
+            html_frags = response["html"]
+            self.assertIn(str(after["total"]), html_frags["statistics"])
+            self.assertIn("counted (words only)", html_frags["tables"])
+            for key in ("banner", "stats_rows", "sections", "summary"):
+                self.assertIn(key, html_frags)
+
+    def test_preview_tags_citation_words_with_their_citation(self):
+        from qcaa_word_count.count import count_words
+        from qcaa_word_count.interactive import resolve_all
+        from qcaa_word_count.output.html import build_html_preview
+        from qcaa_word_count.pipeline import _prepare
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            _make_docx(["Some prose (Smith, 2020)."], path)
+            document = _prepare(path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                resolve_all(document, suggestions_only=True)
+            html_text = build_html_preview(document, count_words(document))
+            self.assertIn('data-citation="(Smith, 2020)"', html_text)
+
+    def test_server_response_carries_the_analysis_fragments(self):
+        import json as _json
+        import urllib.request
+
+        from qcaa_word_count.pipeline import _browser_apply_response
+        from qcaa_word_count.server import PreviewServer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            self._two_table_docx(path)
+
+            def apply(payload):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    _, _, response = _browser_apply_response(
+                        path, "review", payload, save=False, load=False,
+                    )
+                return response
+
+            server = PreviewServer(apply)
+            server.start()
+            try:
+                request = urllib.request.Request(
+                    server.url + "api/apply",
+                    data=_json.dumps({"tables": {"0": "count_all"}}).encode(),
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    data = _json.loads(response.read().decode("utf-8"))
+            finally:
+                server.stop()
+
+            self.assertTrue(data["ok"])
+            self.assertIn("html", data)
+            self.assertIn(
+                "counted (words only)", data["html"]["tables"],
+            )
+
+
 class TestCliFlags(unittest.TestCase):
     def test_html_preview_opens_by_default(self):
         from qcaa_word_count.cli import _build_parser

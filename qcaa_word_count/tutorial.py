@@ -113,11 +113,13 @@ save your decisions as you make them.
   • {bold('Select mode')} (press {yellow('S')}) lets you click multiple words
     then Count/Exclude them all at once
   • {bold('Ctrl+Z')} / {bold('Ctrl+Y')} to undo / redo any change
-  • {bold('Tables')} have Count whole / Exclude whole / Headers only buttons
+  • {bold('Tables')} have Count words / Exclude whole / Headers only buttons
+    (counting a table never counts its numbers, symbols or equations)
   • {bold('Sections')} (references, appendixes, title page), {bold('footnotes')}
     and {bold('citations')} each have their own Count/Exclude buttons
   • {bold('Low-confidence panel')} lists every word the tool wasn't sure
-    about (below 70%), with Jump buttons to scroll to them
+    about (below 70%) — or, when it was sure about all of them, the 25
+    lowest-confidence words — with Jump buttons to scroll to them
   • {bold('Browse all words')} shows every word if you want to audit
   • {bold('Dark mode')}, {bold('Copy summary')}, {bold('Print / Save PDF')}
   • {bold('Done')} finishes the session and returns to the terminal

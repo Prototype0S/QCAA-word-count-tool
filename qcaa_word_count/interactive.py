@@ -25,12 +25,12 @@ QCAA_TABLE_HELP = f"""
 {grey('-' * 66)}
 {cyan(bold('TABLES (QCAA rule)'))}
 {grey('-' * 66)}
-  Option 1 - {green('Count the whole table')} (contains information)
+  Option 1 - {green('Count the table')} (contains information)
   Option 2 - {red('Exclude the whole table')} (raw data or calculations)
   Option 3 - {yellow('Count the header row only')}, exclude the data rows
 
-{grey('Note: even when a table is "counted whole", numbers, symbols and')}
-{grey('equations inside cells are still excluded by the span-level rules.')}
+{grey('Note: counting a table only ever counts its words — numbers, symbols')}
+{grey('and equations inside cells are still excluded by the span-level rules.')}
 """
 
 QCAA_CAPTION_CAVEAT = f"""
@@ -278,7 +278,7 @@ def resolve_tables(document: Document, auto_accept: bool) -> bool:
         choice = _menu(
             "How should this table be counted?",
             [
-                ("count_all",    f"{green('Count the whole table')} (information)"),
+                ("count_all",    f"{green('Count the table')} (words count; numbers, symbols and equations still don't)"),
                 ("exclude_all",  f"{red('Exclude the whole table')} (raw data or calculations)"),
                 ("headers_only", f"{yellow('Count the header row only')}, exclude the data rows"),
                 ("help",         "Explain the QCAA rule for tables"),
@@ -291,7 +291,7 @@ def resolve_tables(document: Document, auto_accept: bool) -> bool:
             choice = _menu(
                 "How should this table be counted?",
                 [
-                    ("count_all",    "Count the whole table"),
+                    ("count_all",    "Count the table (words only)"),
                     ("exclude_all",  "Exclude the whole table"),
                     ("headers_only", "Count the header row only"),
                     ("all",          "Accept the tool's suggestions for remaining tables"),

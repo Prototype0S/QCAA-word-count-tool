@@ -9,11 +9,12 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 from ..helpers import (
-    classify_span, heading_level_from_style, tokenize,
+    classify_span, heading_level_from_style, is_equation_heavy_block, tokenize,
 )
 from ..model import (
     Block, BlockType, Decision, Document, Region, Span, SpanType,
@@ -67,7 +68,8 @@ def _span_id(span: Span) -> str:
 # Span rendering
 # ---------------------------------------------------------------------------
 
-def _span_html(span: Span) -> str:
+def _span_html(span: Span, *, equation_heavy: bool = False,
+               citation_text: str | None = None) -> str:
     text = html.escape(span.text)
     dec = span.decision_record.decision
     rule = span.decision_record.rule_id or ""
@@ -80,15 +82,26 @@ def _span_html(span: Span) -> str:
     origin_attr = "1" if dec == Decision.COUNT else "0"
     conf_attr = f"{conf:.2f}" if conf is not None else ""
     sid = _span_id(span)
+    # Word-level classification, independent of the table/section answer
+    # currently applied. A table decided "exclude whole" gives every span
+    # the T-EXCLUDE-ALL rule, which would leave the page unable to tell a
+    # word from a number when the user later clicks "Count words". The
+    # kind attribute keeps that information available to the browser.
+    kind = classify_span(span.text, equation_heavy=equation_heavy)[0].value
     meta = (
         f' data-span-id="{sid}"'
         f' data-decision="{dec_attr}"'
         f' data-rule="{rule_attr}"'
+        f' data-kind="{kind}"'
         f' data-reason="{reason_attr}"'
         f' data-text="{text_attr}"'
         f' data-original-counted="{origin_attr}"'
         f' data-confidence="{conf_attr}"'
     )
+    # Which in-text citation this word belongs to (if any), so the page
+    # can recolour the citation in place when the user says it counts.
+    if citation_text:
+        meta += f' data-citation="{html.escape(citation_text)}"'
 
     if dec == Decision.COUNT:
         if span.span_type == SpanType.UNIT:
@@ -134,7 +147,38 @@ def _block_chip(block: Block) -> str:
     )
 
 
-def _block_html(block: Block) -> str:
+def _citation_ranges(document: Document) -> dict[int, list[tuple[int, int, str]]]:
+    """block_index -> [(char_start, char_end, citation_text)].
+
+    Used only for rendering: each word inside a detected citation is
+    tagged with the citation it belongs to, so the page can recolour the
+    citation in place when the user says "this counts".
+    """
+    texts = [c.text for c in (document.citations or []) if c.text]
+    if not texts:
+        return {}
+    out: dict[int, list[tuple[int, int, str]]] = {}
+    for block in document.blocks:
+        ranges = []
+        for ctext in texts:
+            for m in re.finditer(re.escape(ctext), block.text, re.IGNORECASE):
+                ranges.append((m.start(), m.end(), ctext))
+        if ranges:
+            out[block.block_index] = ranges
+    return out
+
+
+def _citation_for_span(span: Span, ranges) -> str | None:
+    if not ranges:
+        return None
+    start, end = span.source.char_start, span.source.char_end
+    for c_start, c_end, ctext in ranges:
+        if start >= c_start and end <= c_end:
+            return ctext
+    return None
+
+
+def _block_html(block: Block, citation_ranges=None) -> str:
     if block.block_type == BlockType.HEADING:
         level = heading_level_from_style(block.style_name) or 1
         return (f'<p class="heading h{min(level, 3)}">'
@@ -146,11 +190,16 @@ def _block_html(block: Block) -> str:
         parts = []
         last = 0
         text = block.text
+        equation_heavy = is_equation_heavy_block(block)
         for span in block.spans:
             s, e = span.source.char_start, span.source.char_end
             if s > last:
                 parts.append(html.escape(text[last:s]))
-            parts.append(_span_html(span))
+            cite = None
+            if span.decision_record.rule_id == "I-CITATION":
+                cite = _citation_for_span(span, citation_ranges)
+            parts.append(_span_html(span, equation_heavy=equation_heavy,
+                                    citation_text=cite))
             last = e
         if last < len(text):
             parts.append(html.escape(text[last:]))
@@ -182,11 +231,12 @@ def _table_html(table) -> str:
             parts = []
             last = 0
             text = cell.text
+            equation_heavy = is_equation_heavy_block(cell)
             for span in cell.spans:
                 s, e = span.source.char_start, span.source.char_end
                 if s > last:
                     parts.append(html.escape(text[last:s]))
-                parts.append(_span_html(span))
+                parts.append(_span_html(span, equation_heavy=equation_heavy))
                 last = e
             if last < len(text):
                 parts.append(html.escape(text[last:]))
@@ -205,7 +255,7 @@ def _table_html(table) -> str:
         "unresolved": "badge-warn",
     }.get(answer, "badge-warn")
     answer_label = {
-        "count_all": "counted whole",
+        "count_all": "counted (words only)",
         "exclude_all": "excluded whole",
         "headers_only": "headers only",
         "unresolved": "unresolved",
@@ -241,13 +291,18 @@ def _table_html(table) -> str:
         f'<span class="table-choices">'
         f'<button type="button" class="chip-btn" '
         f'data-table-index="{table.table_index}" '
-        f'data-table-choice="count_all">Count whole</button>'
+        f'data-table-choice="count_all" '
+        f'title="Count every word in the table. Numbers, symbols and '
+        f'equations are still excluded (QCAA rules).">Count words</button>'
         f'<button type="button" class="chip-btn" '
         f'data-table-index="{table.table_index}" '
-        f'data-table-choice="exclude_all">Exclude whole</button>'
+        f'data-table-choice="exclude_all" '
+        f'title="Count nothing in this table.">Exclude whole</button>'
         f'<button type="button" class="chip-btn" '
         f'data-table-index="{table.table_index}" '
-        f'data-table-choice="headers_only">Headers only</button>'
+        f'data-table-choice="headers_only" '
+        f'title="Count the header row\'s words only; every data row is '
+        f'excluded.">Headers only</button>'
         f'</span>'
         f'</caption>'
     )
@@ -413,6 +468,127 @@ def _confidence_summary(document: Document) -> tuple[int, int, int]:
     avg_pct = round(sum(confidences) / len(confidences) * 100)
     low_count = sum(1 for c in confidences if c < 0.70)
     return avg_pct, low_count, len(confidences)
+
+def build_analysis_fragments(document: Document, result: dict) -> dict[str, str]:
+    """Every panel whose numbers depend on the current decisions.
+
+    The page is built once; after that the browser asks the server for
+    these fragments on every change, so the statistics can never drift
+    away from the headline total.
+    """
+    return {
+        "banner": _banner_html(result),
+        "stats_rows": _stats_rows_html(document, result),
+        "statistics": _build_statistics_html(
+            compute_statistics(document, result), result),
+        "tables": _tables_breakdown_html(result),
+        "sections": _sections_html(document),
+        "footnotes": _footnotes_html(document),
+        "citations": _citations_html(document),
+        "summary": _build_summary_text(document, result),
+    }
+
+
+def _reading_minutes(result: dict) -> int:
+    """Reading time at 200 words per minute."""
+    return max(1, round(result["total"] / 200))
+
+
+def _banner_html(result: dict) -> str:
+    stated = result.get("stated_count")
+    if not stated or stated == result["total"]:
+        return ""
+    delta = result["total"] - stated
+    return (
+        f'<div class="mismatch-banner">'
+        f'⚠ Title page says "Word Count: {stated}" &middot; '
+        f'Tool calculates <strong>{result["total"]}</strong> '
+        f'(differs by {abs(delta)})'
+        f'</div>'
+    )
+
+
+def _stats_rows_html(document: Document, result: dict) -> str:
+    avg_conf, low_conf, _ = _confidence_summary(document)
+    reading_minutes = _reading_minutes(result)
+
+    rows = [
+        f'<dt>Reading time</dt><dd>about {reading_minutes} '
+        f'minute{"s" if reading_minutes != 1 else ""}</dd>'
+    ]
+    # Confidence state: high ≥85, mid ≥70, low <70
+    if avg_conf >= 85:
+        conf_class = "high"
+    elif avg_conf >= 70:
+        conf_class = "mid"
+    else:
+        conf_class = "low"
+
+    rows.append(
+        f'<dt>Tool confidence</dt>'
+        f'<dd>'
+        f'<span class="confidence-meter conf-{conf_class}" '
+        f'title="Average over all span decisions">'
+        f'<span class="confidence-fill" style="width:{avg_conf}%"></span>'
+        f'</span> '
+        f'<span class="confidence-pct conf-{conf_class}">{avg_conf}%</span>'
+        + (
+            f' <span style="color:var(--grey);font-size:.8rem;">'
+            f'({low_conf} low-confidence)</span>'
+            if low_conf else ''
+        )
+        + f'</dd>'
+    )
+    for key, count in sorted(result["buckets"].items()):
+        rows.append(
+            f'<dt>{html.escape(key)}</dt><dd>{count} word(s)</dd>'
+        )
+    if result.get("math_objects"):
+        rows.append(
+            f'<dt>Math objects</dt><dd>{result["math_objects"]} (excluded)</dd>'
+        )
+    if document.drawings:
+        rows.append(
+            f'<dt>Drawings</dt><dd>{document.drawings} '
+            f'({document.drawings_with_text} contain text)</dd>'
+        )
+    if document.text_boxes:
+        rows.append(
+            f'<dt>Text boxes</dt><dd>{len(document.text_boxes)}</dd>'
+        )
+    return "".join(rows)
+
+
+def _tables_breakdown_html(result: dict) -> str:
+    if not result.get("tables"):
+        return ""
+    rows = []
+    for t in result["tables"]:
+        chosen_class = (
+            "table-chosen-count" if t["answer"] == "count_all"
+            else "table-chosen-exclude"
+        )
+        answer_label = {
+            "count_all": "counted (words only)",
+            "exclude_all": "excluded whole",
+            "headers_only": "headers only",
+            "unresolved": "unresolved",
+        }.get(t["answer"], t["answer"])
+        rows.append(
+            f'<tr><td>Table {t["index"]}</td>'
+            f'<td>{html.escape(t["suggestion"])}</td>'
+            f'<td class="{chosen_class}">{html.escape(answer_label)}</td>'
+            f'<td>{t["counted"]}</td>'
+            f'<td>{t["excluded"]}</td></tr>'
+        )
+    return (
+        "<div class='panel'><h2>Tables "
+        "<span class='badge badge-info'>per-table breakdown</span></h2>"
+        "<table><tr><th>#</th><th>Suggestion</th><th>Chosen</th>"
+        "<th>Counted</th><th>Excluded</th></tr>"
+        + "".join(rows) + "</table></div>"
+    )
+
 
 def _table_override_payload(document: Document) -> dict:
     """Serialize table-level toggle state for the 'Save overrides' JSON."""
@@ -585,122 +761,33 @@ def _citations_html(document: Document) -> str:
 def build_html_preview(document: Document, result: dict,
                        server_url: str | None = None) -> str:
     body = []
+    cite_map = _citation_ranges(document)
     for kind, obj in interleaved_items(document):
         if kind == "block":
-            body.append(_block_html(obj))
+            body.append(_block_html(
+                obj, cite_map.get(obj.block_index),
+            ))
         else:
             body.append(_table_html(obj))
     body_html = "\n".join(body) or "<p><em>(No content)</em></p>"
 
     # Confidence summary (shown in the FINAL WORD COUNT panel)
     avg_conf, low_conf, _ = _confidence_summary(document)
-    # Reading time: 200 wpm (standard reading pace).
-    reading_minutes = max(1, round(result["total"] / 200))
-
-    stats_rows = []
-    stats_rows.append(
-        f'<dt>Reading time</dt><dd>about {reading_minutes} '
-        f'minute{"s" if reading_minutes != 1 else ""}</dd>'
-    )
-    # Confidence state: high ≥85, mid ≥70, low <70
-    if avg_conf >= 85:
-        conf_class = "high"
-    elif avg_conf >= 70:
-        conf_class = "mid"
-    else:
-        conf_class = "low"
-
-    stats_rows.append(
-        f'<dt>Tool confidence</dt>'
-        f'<dd>'
-        f'<span class="confidence-meter conf-{conf_class}" '
-        f'title="Average over all span decisions">'
-        f'<span class="confidence-fill" style="width:{avg_conf}%"></span>'
-        f'</span> '
-        f'<span class="confidence-pct conf-{conf_class}">{avg_conf}%</span>'
-        + (
-            f' <span style="color:var(--grey);font-size:.8rem;">'
-            f'({low_conf} low-confidence)</span>'
-            if low_conf else ''
-        )
-        + f'</dd>'
-    )
-    for key, count in sorted(result["buckets"].items()):
-        stats_rows.append(
-            f'<dt>{html.escape(key)}</dt><dd>{count} word(s)</dd>'
-        )
-    if result.get("math_objects"):
-        stats_rows.append(
-            f'<dt>Math objects</dt><dd>{result["math_objects"]} (excluded)</dd>'
-        )
-    if document.drawings:
-        stats_rows.append(
-            f'<dt>Drawings</dt><dd>{document.drawings} '
-            f'({document.drawings_with_text} contain text)</dd>'
-        )
-    if document.text_boxes:
-        stats_rows.append(
-            f'<dt>Text boxes</dt><dd>{len(document.text_boxes)}</dd>'
-        )
-
-    banner_html = ""
-    stated = result.get("stated_count")
-    if stated and stated != result["total"]:
-        delta = result["total"] - stated
-        banner_html = (
-            f'<div class="mismatch-banner">'
-            f'⚠ Title page says "Word Count: {stated}" &middot; '
-            f'Tool calculates <strong>{result["total"]}</strong> '
-            f'(differs by {abs(delta)})'
-            f'</div>'
-        )
-
-    stats = compute_statistics(document, result)
-    statistics_html = _build_statistics_html(stats, result)
-
-    additional = ""
-    if result.get("tables"):
-        rows = []
-        for t in result["tables"]:
-            chosen_class = (
-                "table-chosen-count" if t["answer"] == "count_all"
-                else "table-chosen-exclude"
-            )
-            answer_label = {
-                "count_all": "counted whole",
-                "exclude_all": "excluded whole",
-                "headers_only": "headers only",
-                "unresolved": "unresolved",
-            }.get(t["answer"], t["answer"])
-            rows.append(
-                f'<tr><td>Table {t["index"]}</td>'
-                f'<td>{html.escape(t["suggestion"])}</td>'
-                f'<td class="{chosen_class}">{html.escape(answer_label)}</td>'
-                f'<td>{t["counted"]}</td>'
-                f'<td>{t["excluded"]}</td></tr>'
-            )
-        additional += (
-            "<div class='panel'><h2>Tables "
-            "<span class='badge badge-info'>per-table breakdown</span></h2>"
-            "<table><tr><th>#</th><th>Suggestion</th><th>Chosen</th>"
-            "<th>Counted</th><th>Excluded</th></tr>"
-            + "".join(rows) + "</table></div>"
-        )
-
-    summary_text = _build_summary_text(document, result)
-    summary_json = json.dumps(summary_text).replace("</", "<\\/")
+    reading_minutes = _reading_minutes(result)
+    fragments = build_analysis_fragments(document, result)
+    summary_json = json.dumps(fragments["summary"]).replace("</", "<\\/")
 
     return _fill(_template(), {
         "filename": html.escape(document.filename or ""),
         "total": str(result["total"]),
-        "banner_html": banner_html,
-        "stats_rows": "".join(stats_rows),
-        "statistics_html": statistics_html,
+        "banner_html": fragments["banner"],
+        "stats_rows": fragments["stats_rows"],
+        "statistics_html": fragments["statistics"],
         "body_html": body_html,
-        "additional_panels": additional,
-        "sections_html": _sections_html(document),
-        "footnotes_html": _footnotes_html(document),
-        "citations_html": _citations_html(document),
+        "additional_panels": fragments["tables"],
+        "sections_html": fragments["sections"],
+        "footnotes_html": fragments["footnotes"],
+        "citations_html": fragments["citations"],
         "server_url": json.dumps(server_url or ""),
         "summary_json": summary_json,
         "original_total": str(result["total"]),

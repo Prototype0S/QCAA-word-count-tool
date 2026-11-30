@@ -76,7 +76,8 @@ browser. **Every decision is made there**, not in the terminal: pick a word
 or press one of the Count / Exclude buttons and the tool recalculates and
 saves your choices immediately.
 
-- tables — count the whole table, exclude it, or count the header row only
+- tables — count the table's words, exclude it, or count the header row only
+  (numbers, symbols and equations inside a counted table still don't count)
 - captions, text boxes and appendixes — count or exclude each one
 - footnotes/endnotes — bibliographic or commentary
 - citations — any the detector flagged that should actually count

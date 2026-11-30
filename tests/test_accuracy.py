@@ -220,6 +220,22 @@ class TestTokeniser(unittest.TestCase):
                          ["Hello,", "world", "(Smith,", "2020)."])
 
 
+class TestCitationBoundaries(unittest.TestCase):
+    def test_symbol_beside_a_citation_is_not_a_citation(self):
+        """A punctuation-only token proves nothing about containment."""
+        from qcaa_word_count.citations import (
+            _all_alnum_in_citations,
+        )
+
+        block_text = "shown as (Smith, 2020). = 2400% increase"
+        start = block_text.index("=")
+        in_citation, _ = _all_alnum_in_citations(
+            block_text, start, start + 1,
+            [(block_text.index("(Smith"), block_text.index(")") + 1, "auto")],
+        )
+        self.assertFalse(in_citation)
+
+
 class TestRunConcatenation(unittest.TestCase):
     """Word splits words across runs; we must not invent spaces."""
 

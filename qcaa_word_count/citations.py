@@ -245,9 +245,11 @@ def _all_alnum_in_citations(
     fully-inside check couldn't exclude it.
     """
     source = ""
+    saw_alnum = False
     for i in range(s_start, s_end):
         if not block_text[i].isalnum():
             continue
+        saw_alnum = True
         for cs, ce, src in claimed:
             if cs <= i < ce:
                 if not source:
@@ -255,7 +257,10 @@ def _all_alnum_in_citations(
                 break
         else:
             return False, ""
-    return True, source
+    # A token of pure punctuation has no characters to place, so the
+    # loop above proves nothing about it: "=" after "(Smith, 2020)" must
+    # stay a symbol, not become a citation.
+    return saw_alnum, source
 
 
 def apply_citation_exclusions(document: Document) -> None:

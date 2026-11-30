@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 
 from .captions import detect_captions
 from .citations import apply_citation_exclusions, collect_citations
@@ -239,6 +240,52 @@ def _default_html_path(docx_path: str) -> str:
     return f"{os.path.splitext(docx_path)[0]}_qcaa_preview.html"
 
 
+_SAVE_WARNING_SHOWN = False
+
+
+def _save_or_warn(document: Document, path: str, total: int,
+                  save: bool = True) -> bool:
+    """Save decisions, but never let a write failure end the session.
+
+    Writing next to the .docx fails on Windows when the file is open in
+    another program, is read-only, is still being synced by OneDrive, or
+    is blocked by antivirus. That used to raise ``PermissionError`` and
+    throw away a finished review; the count is already correct, so warn
+    once and carry on.
+    """
+    global _SAVE_WARNING_SHOWN
+    if not save:
+        return True
+    save_path = default_save_path(path)
+    last_error: OSError | None = None
+    for attempt in range(2):
+        try:
+            save_decisions(document, path, total=total)
+            _SAVE_WARNING_SHOWN = False
+            return True
+        except OSError as e:
+            last_error = e
+            if attempt == 0:
+                time.sleep(0.4)   # a brief lock (sync/AV) often clears
+    if not _SAVE_WARNING_SHOWN:
+        _SAVE_WARNING_SHOWN = True
+        print()
+        print(yellow(f"  ⚠ Couldn't save your decisions to {save_path}"))
+        print(grey(f"    {last_error}"))
+        print(grey("    The count above is still correct — the choices just "
+                   "won't be remembered\n    next time you open this "
+                   "document."))
+        print(grey("    Usually one of: the file is open in another program, "
+                   "it's marked\n    read-only (right-click > Properties > "
+                   "uncheck Read-only), OneDrive is\n    still syncing the "
+                   "folder, or antivirus is blocking the write."))
+        print(grey("    Saving next to the document is the only place the "
+                   "tool writes; run with\n    --no-save if you don't need "
+                   "the decisions remembered."))
+        print()
+    return False
+
+
 def _prepare(path: str) -> Document:
     document = ingest(path)
     for table in document.tables:
@@ -342,15 +389,14 @@ def run(path: str, *, mode: str = "interactive",
                                            "preview", "check")
     if mode == "summary":
         resolve_all(document, auto_accept=True)
+    elif mode in ("preview", "include-all"):
+        if mode == "include-all":
+            print()
+            print(f"{bold('Mode:')} {green('Include everything (auto-accept all)')}")
+            print()
+        resolve_all(document, auto_accept=True)
     elif browser_decisions:
         resolve_all(document, suggestions_only=True)
-    elif mode == "preview":
-        resolve_all(document, auto_accept=True)
-    elif mode == "include-all":
-        print()
-        print(f"{bold('Mode:')} {green('Include everything (auto-accept all)')}")
-        print()
-        resolve_all(document, auto_accept=True)
     else:
         resolve_all(document, auto_accept=False)
 
@@ -362,7 +408,7 @@ def run(path: str, *, mode: str = "interactive",
         result = count_words(document)
         _snapshot_sections(document, result)
         if save:
-            save_decisions(document, path, total=result["total"])
+            _save_or_warn(document, path, result["total"], save)
         print(grey("  (Fast mode: footnotes counted as body. "
                    "Use --review for the QCAA-accurate count.)"))
         print()
@@ -431,7 +477,7 @@ def run(path: str, *, mode: str = "interactive",
         ))
 
     if save:
-        save_decisions(document, path, total=result["total"])
+        _save_or_warn(document, path, result["total"], save)
 
     print()
     print_ansi_preview(document)
@@ -461,11 +507,15 @@ def run(path: str, *, mode: str = "interactive",
         if export_path is None:
             base = os.path.splitext(path)[0]
             export_path = f"{base}_qcaa_audit.{export_format}"
-        with open(export_path, "w", encoding="utf-8") as f:
-            f.write(out)
-        print()
-        print(f"{bold('Decision log written to:')} {cyan(export_path)}")
-
+        try:
+            with open(export_path, "w", encoding="utf-8") as f:
+                f.write(out)
+        except OSError as e:
+            print()
+            print(yellow(f"Couldn't write the decision log: {e}"))
+        else:
+            print()
+            print(f"{bold('Decision log written to:')} {cyan(export_path)}")
     return 0
 
 
@@ -480,7 +530,7 @@ def recompute_with_overrides(path: str, mode: str, overrides: dict,
     """
     document = _prepare(path)
     _load_saved_decisions(document, default_save_path(path), load)
-    if mode in ("review", "preview", "check"):
+    if mode in ("review", "check"):
         resolve_all(document, suggestions_only=True)
     else:
         resolve_all(document, auto_accept=True)
@@ -494,7 +544,7 @@ def recompute_with_overrides(path: str, mode: str, overrides: dict,
     result["stated_count"] = extract_stated_count(document)
     _snapshot_sections(document, result)
     if save:
-        save_decisions(document, path, total=result["total"])
+        _save_or_warn(document, path, result["total"], save)
     return document, result
 
 
@@ -514,6 +564,33 @@ def _load_saved_decisions(document: Document, save_path: str,
     return stats
 
 
+def _browser_apply_response(path: str, mode: str, payload: dict, *,
+                            save: bool, load: bool
+                            ) -> tuple[Document, dict, dict]:
+    """Recompute from the browser's state.
+
+    Returns the document, its result, and the JSON response for the page.
+    The response carries freshly rendered analysis panels: the page swaps
+    them in so the statistics, per-section table, table breakdown and the
+    title-page mismatch banner always describe the current count instead
+    of the state the page was first built with.
+    """
+    from .output.html import build_analysis_fragments
+
+    document, result = recompute_with_overrides(
+        path, mode, payload, save=save, load=load,
+    )
+    response = {
+        "ok": True,
+        "total": result["total"],
+        "stated_count": result.get("stated_count"),
+        "saved": save,
+        "save_path": default_save_path(path) if save else "",
+        "html": build_analysis_fragments(document, result),
+    }
+    return document, result, response
+
+
 def _run_browser_session(*, path: str, mode: str, document: Document,
                          result: dict, html_file: str,
                          open_browser: bool, save: bool,
@@ -529,18 +606,12 @@ def _run_browser_session(*, path: str, mode: str, document: Document,
     latest: dict = {"document": document, "result": result}
 
     def apply(payload: dict) -> dict:
-        doc, res = recompute_with_overrides(
+        doc, res, response = _browser_apply_response(
             path, mode, payload, save=save, load=load,
         )
         latest["document"] = doc
         latest["result"] = res
-        return {
-            "ok": True,
-            "total": res["total"],
-            "stated_count": res.get("stated_count"),
-            "saved": save,
-            "save_path": default_save_path(path) if save else "",
-        }
+        return response
 
     try:
         server = PreviewServer(apply)

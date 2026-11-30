@@ -51,7 +51,7 @@ def print_report(document: Document, result: dict) -> None:
         print(bold("Tables:"))
         for t in result["tables"]:
             label = {
-                "count_all": "counted whole",
+                "count_all": "counted (words)",
                 "exclude_all": "excluded whole",
                 "headers_only": "headers only",
                 "unresolved": "unresolved",

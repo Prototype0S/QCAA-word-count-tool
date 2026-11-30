@@ -88,6 +88,29 @@ def interleaved_items(document: Document):
 # Terminal preview
 # ---------------------------------------------------------------------------
 
+def _interleaved_text(block) -> str:
+    """Render a block's spans with the original whitespace between them.
+
+    Span texts are whitespace-free tokens, so joining them directly glued
+    every word together ("Foreachpieceofknowledge"). Use the recorded
+    character offsets to keep the document's own spacing.
+    """
+    if not block.spans:
+        return block.text.strip()
+    parts = []
+    last = 0
+    text = block.text
+    for span in block.spans:
+        start, end = span.source.char_start, span.source.char_end
+        if start > last:
+            parts.append(text[last:start])
+        parts.append(span_to_ansi(span))
+        last = end
+    if last < len(text):
+        parts.append(text[last:])
+    return "".join(parts)
+
+
 def print_ansi_preview(document: Document) -> None:
     print("=" * 78)
     print(bold("COLOUR-CODED PREVIEW"))
@@ -108,15 +131,14 @@ def print_ansi_preview(document: Document) -> None:
             if block.region_record.decision == Decision.EXCLUDE:
                 print(grey(block.text.strip()))
                 continue
-            print("".join(span_to_ansi(s) for s in block.spans))
+            print(_interleaved_text(block))
         else:
             table = obj
             print()
             answer = table.answer.value if table.answer else "unresolved"
             print(cyan(bold(f"Table {table.table_index + 1} — {answer}")))
             for row in table.rows:
-                row_strs = [" ".join(span_to_ansi(s) for s in cell.spans)
-                            for cell in row]
+                row_strs = [_interleaved_text(cell) for cell in row]
                 print(" | ".join(row_strs))
 
     print()
