@@ -114,7 +114,8 @@ save your decisions as you make them.
     then Count/Exclude them all at once
   • {bold('Ctrl+Z')} / {bold('Ctrl+Y')} to undo / redo any change
   • {bold('Tables')} have Count words / Exclude whole / Headers only buttons
-    (counting a table never counts its numbers, symbols or equations)
+    (counting a table never counts its numbers, symbols or equations; a
+    table the tool can't classify is suggested for counting)
   • {bold('Sections')} (references, appendixes, title page), {bold('footnotes')}
     and {bold('citations')} each have their own Count/Exclude buttons
   • {bold('Low-confidence panel')} lists every word the tool wasn't sure

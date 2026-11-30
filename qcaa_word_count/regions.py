@@ -20,7 +20,50 @@ SECTION_TRIGGERS = {
     "appendix": "appendix",
     "appendices": "appendix",
     "annex": "appendix",
+    "annexure": "appendix",
+    "attachment": "appendix",
 }
+
+# "Appendix A: Raw Data", "Annex 2", "Attachment B" — the exact-match
+# triggers above only cover the bare heading word, so a lettered
+# appendix was invisible to region detection and its content counted.
+_APPENDIX_HEADING_RE = re.compile(
+    r"^(?:appendix|appendices|annex|annexes|annexure|annexures|"
+    r"attachment|attachments)\b",
+    re.IGNORECASE,
+)
+
+# Headings that start the body even when they are the first heading in
+# the document (see the title-page window below).
+_BODY_START_HEADINGS = frozenset({
+    "introduction", "aim", "aims", "hypothesis", "rationale", "background",
+    "method", "methods", "methodology", "procedure", "materials",
+    "results", "analysis", "analysis of data", "discussion", "evaluation",
+    "conclusion", "conclusions", "summary", "recommendations",
+    "literature review", "investigation", "design", "testing",
+})
+
+
+def _normalise_heading(text: str) -> str:
+    """Lower-case a heading, dropping parentheticals and trailing punctuation.
+
+    "References (APA 7)" -> "references";  "Appendix A: Raw Data" ->
+    "appendix a raw data".
+    """
+    t = re.sub(r"\s*\([^)]*\)", "", text).strip().lower()
+    t = t.rstrip(":.-–— ")
+    return re.sub(r"\s+", " ", t)
+
+
+def _region_for_heading(text: str) -> Region | None:
+    key = _normalise_heading(text)
+    if not key:
+        return None
+    if key in SECTION_TRIGGERS:
+        return Region(SECTION_TRIGGERS[key])
+    if _APPENDIX_HEADING_RE.match(key):
+        return Region.APPENDIX
+    return None
 
 
 def detect_regions(document: Document) -> None:
@@ -53,12 +96,39 @@ def detect_regions(document: Document) -> None:
 
     prose_flags = [_looks_like_body_prose(b.text) for b in document.blocks]
 
+    # A title styled as a Heading used to close the cover window at once,
+    # leaving the author / teacher / "Word Count" lines to be counted as
+    # body (and hiding the stated count, which is read from TITLE_PAGE).
+    # Treat the *first* content heading as the document title when the
+    # document also has a heading that starts the body ("Introduction",
+    # "Rationale", "References"...). Without such a heading the first one
+    # is the body's own heading, as before.
+    first_content = next(
+        (i for i, b in enumerate(document.blocks) if b.text.strip()), None,
+    )
+    has_body_heading = any(
+        i != first_content
+        and b.block_type == BlockType.HEADING
+        and (_region_for_heading(b.text) is not None
+             or _normalise_heading(b.text) in _BODY_START_HEADINGS)
+        for i, b in enumerate(document.blocks)
+    )
+
     for idx, block in enumerate(document.blocks):
         text = block.text.strip()
 
         # --- Opening title-page window ---------------------------------
         if in_title_page:
             if block.block_type == BlockType.HEADING:
+                key = _normalise_heading(text)
+                starts_body = (
+                    _region_for_heading(text) is not None
+                    or key in _BODY_START_HEADINGS
+                )
+                if not starts_body and idx == first_content and has_body_heading:
+                    # Document title: part of the cover, keep the window open.
+                    block.region = Region.TITLE_PAGE
+                    continue
                 in_title_page = False
             elif prose_flags[idx]:
                 in_title_page = False
@@ -98,10 +168,10 @@ def detect_regions(document: Document) -> None:
 
         # --- Section heading handling ----------------------------------
         if block.block_type == BlockType.HEADING:
-            key = text.lower().rstrip(":.-")
             level = heading_level_from_style(block.style_name) or 1
-            if key in SECTION_TRIGGERS:
-                current_region = Region(SECTION_TRIGGERS[key])
+            heading_region = _region_for_heading(text)
+            if heading_region is not None:
+                current_region = heading_region
                 current_level = level
             elif current_region not in (Region.BODY, Region.TITLE_PAGE):
                 if current_level is not None and level <= current_level:
@@ -137,6 +207,9 @@ def _rescue_untitled_document(document: Document) -> None:
         return
     if any(_STATED_COUNT_LINE_RE.search(b.text) for b in nonempty):
         return
+    # Record that a real cover page may have been promoted, so the
+    # pipeline can say so instead of silently counting a cover.
+    setattr(document, "_title_page_promoted", True)
     for block in nonempty:
         block.region = Region.BODY
 
@@ -269,6 +342,34 @@ def _looks_like_reference(text: str) -> bool:
     return False
 
 
+def _is_strong_reference(text: str) -> bool:
+    """Is this block unmistakably a reference-list entry?
+
+    The trailing-reference walk tolerates "looks a bit like a reference"
+    for *some* blocks in a run, but a run made only of weak matches (body
+    paragraphs that happen to quote a URL) must not be excluded.
+    """
+    text = text.strip()
+    if not text:
+        return False
+    if _APA_AUTHOR_START_RE.match(text) or _REFERENCE_AUTHOR_YEAR_RE.match(text):
+        return True
+    if re.search(
+        r"retrieved|accessed|available\s+(?:at|from)|doi|isbn|issn|"
+        r"reprinted|revised",
+        text, re.IGNORECASE,
+    ):
+        return True
+    # "Page title. Site. https://…" — a short link line, not prose. A
+    # sentence that happens to quote a link ("I printed the gear from
+    # https://…") is longer and starts like prose.
+    if not _URL_LIKE_RE.search(text):
+        return False
+    if len(text.split()) > 8:
+        return False
+    return not re.match(r"(?:I|We|My|Our|It|This|That|They)\b", text)
+
+
 def _detect_trailing_references(document: Document) -> None:
     """Mark consecutive reference-like blocks at the end of the body.
 
@@ -295,6 +396,10 @@ def _detect_trailing_references(document: Document) -> None:
             break
 
     if len(marked) < 2:
+        return
+    # Two body paragraphs that merely mention a link are not a reference
+    # list. At least one entry must look like a real citation.
+    if not any(_is_strong_reference(b.text) for b in marked):
         return
 
     for block in marked:

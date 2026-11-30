@@ -347,7 +347,7 @@ def resolve_captions(document: Document, auto_accept: bool) -> bool:
                 ("help",    "Explain the QCAA rule for captions"),
                 ("all",     "Accept suggestions for all remaining captions"),
             ],
-            default_key="count",
+            default_key="exclude",
         )
         if choice == "help":
             print(QCAA_CAPTION_HELP)
@@ -358,7 +358,7 @@ def resolve_captions(document: Document, auto_accept: bool) -> bool:
                     ("exclude", "Exclude it"),
                     ("all",     "Accept suggestions for all remaining captions"),
                 ],
-                default_key="count",
+                default_key="exclude",
             )
         if choice == "all":
             auto_accept = True
@@ -580,11 +580,11 @@ def apply_suggestions(document: Document) -> None:
             )
         elif block.is_visual:
             block.region_record = DecisionRecord(
-                decision=Decision.COUNT,
+                decision=Decision.EXCLUDE,
                 rule_id="R-CAPTION",
                 confidence=0.6,
-                reason="Suggested: caption counted (QCAA usually excludes "
-                       "visual elements)",
+                reason="Suggested: captions are visual elements, which "
+                       "QCAA excludes — count it if it carries information",
                 source="auto",
             )
 

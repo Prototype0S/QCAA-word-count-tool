@@ -1,7 +1,7 @@
 """Per-section and vocabulary statistics."""
 from __future__ import annotations
 
-from ..model import BlockType, Decision, Document
+from ..model import BlockType, Decision, Document, Region
 from .ansi import interleaved_items
 
 
@@ -49,13 +49,23 @@ def compute_statistics(document: Document, result: dict) -> dict:
 
     sections = [s for s in sections if s["words"] or s["tables"]]
 
+    # Vocabulary statistics cover every counted word, including table
+    # cells and words the user counted inside an otherwise excluded
+    # section — otherwise "unique words" describes a smaller document
+    # than the headline count.
     counted_words: list[str] = []
     for block in document.blocks:
-        if block.region_record.decision != Decision.COUNT:
-            continue
         for span in block.spans:
             if span.decision_record.decision == Decision.COUNT:
                 counted_words.append(span.text)
+    for table in document.tables:
+        if table.region in (Region.TITLE_PAGE, Region.CONTENTS,
+                            Region.ABSTRACT, Region.REFERENCES):
+            continue
+        for cell in table.iter_cells():
+            for span in cell.spans:
+                if span.decision_record.decision == Decision.COUNT:
+                    counted_words.append(span.text)
 
     alpha_words = [w.strip(".,;:!?()[]{}\"'").lower() for w in counted_words]
     alpha_words = [w for w in alpha_words if w and any(c.isalpha() for c in w)]

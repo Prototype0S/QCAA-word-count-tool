@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections import defaultdict
 from pathlib import Path
 from typing import Optional
 
@@ -70,34 +71,41 @@ def save_decisions(document: Document, docx_path: str,
     if save_path is None:
         save_path = default_save_path(docx_path)
 
-    # Build (text_hash, region) -> occurrence index for manually-overridden
-    # blocks, so load can restore the *right* identical block.
-    from collections import defaultdict
-    counters: dict[tuple[str, str], int] = defaultdict(int)
+    # Build (text_hash, region) -> occurrence index over *every* block,
+    # not just the overridden ones. Save and load must count the same
+    # population, otherwise overriding the second of two identical
+    # paragraphs restored onto the first.
+    occurrence_of: dict[int, int] = {}
+    seen_count: dict[tuple[str, str], int] = defaultdict(int)
+    for b in document.blocks:
+        key = (_hash_text(b.text), b.region.value)
+        occurrence_of[id(b)] = seen_count[key]
+        seen_count[key] += 1
 
     blocks = []
     for b in document.blocks:
         if b.region_record.source != "manual":
             continue
-        h = _hash_text(b.text)
-        key = (h, b.region.value)
-        occurrence = counters[key]
-        counters[key] += 1
         blocks.append({
-            "text_hash": h,
+            "text_hash": _hash_text(b.text),
             "region": b.region.value,
-            "occurrence": occurrence,
+            "occurrence": occurrence_of[id(b)],
             "decision": b.region_record.decision.value,
             "rule_id": b.region_record.rule_id,
             "reason": b.region_record.reason,
         })
 
     tables = []
+    table_seen: dict[str, int] = defaultdict(int)
     for t in document.tables:
+        h = _table_hash(t)
+        occurrence = table_seen[h]
+        table_seen[h] += 1
         if t.answer is None:
             continue
         tables.append({
-            "text_hash": _table_hash(t),
+            "text_hash": h,
+            "occurrence": occurrence,
             "answer": t.answer.value,
         })
 
@@ -106,7 +114,9 @@ def save_decisions(document: Document, docx_path: str,
         if fn.answer is None:
             continue
         footnotes.append({
+            "uid": fn.uid,
             "footnote_id": fn.footnote_id,
+            "kind": fn.kind,
             "text_hash": _footnote_hash(fn),
             "answer": fn.answer,
         })
@@ -151,15 +161,25 @@ def save_decisions(document: Document, docx_path: str,
         "sections": getattr(document, "_sections_snapshot", []),
     }
 
-    Path(save_path).write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    atomic_write_text(save_path, json.dumps(payload, indent=2,
+                                            ensure_ascii=False))
     return save_path
 
 
-def load_decisions(document: Document, load_path: str) -> dict:
-    stats = {"restored": 0, "skipped": 0, "mismatched": 0, "loaded": False}
+def atomic_write_text(path: str, text: str) -> None:
+    """Write via a temp file + replace so an interrupted save can't
+    truncate the decisions file (a half-written JSON file loads as "no
+    saved decisions", losing the whole review)."""
+    target = Path(path)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def load_decisions(document: Document, load_path: str,
+                   docx_path: str | None = None) -> dict:
+    stats = {"restored": 0, "skipped": 0, "mismatched": 0,
+             "loaded": False, "docx_changed": False}
 
     try:
         payload = json.loads(Path(load_path).read_text(encoding="utf-8"))
@@ -171,6 +191,16 @@ def load_decisions(document: Document, load_path: str) -> dict:
         return stats
 
     stats["loaded"] = True
+
+    # The decisions file records the .docx modification time. If the
+    # document has been edited since, block hashes and per-word offsets
+    # may no longer line up, so say so instead of applying stale choices
+    # silently.
+    saved_mtime = payload.get("docx_mtime") or 0.0
+    if docx_path and os.path.isfile(docx_path):
+        current = _safe_mtime(docx_path)
+        if saved_mtime and abs(current - saved_mtime) > 1.0:
+            stats["docx_changed"] = True
 
     if version == 1:
         _load_v1_blocks(document, payload, stats)
@@ -297,18 +327,23 @@ def _load_v2_blocks(document: Document, payload: dict, stats: dict) -> None:
 
 
 def _load_tables(document: Document, payload: dict, stats: dict) -> None:
-    tables_by_hash: dict[str, Table] = {}
+    tables_by_hash: dict[str, list[Table]] = defaultdict(list)
     for t in document.tables:
-        h = _table_hash(t)
-        if h not in tables_by_hash:
-            tables_by_hash[h] = t
+        tables_by_hash[_table_hash(t)].append(t)
 
     for saved in payload.get("tables", []):
         h = saved.get("text_hash")
         if not h or h not in tables_by_hash:
             stats["skipped"] += 1
             continue
-        table = tables_by_hash.pop(h)
+        candidates = tables_by_hash[h]
+        occurrence = saved.get("occurrence", 0)
+        if not isinstance(occurrence, int) or occurrence >= len(candidates):
+            stats["skipped"] += 1
+            continue
+        # Index by occurrence so two identical tables each get their own
+        # answer instead of both taking the first one.
+        table = candidates[occurrence]
         try:
             answer = TableAnswer(saved["answer"])
         except (KeyError, ValueError):
@@ -323,13 +358,19 @@ def _load_tables(document: Document, payload: dict, stats: dict) -> None:
 
 
 def _load_footnotes(document: Document, payload: dict, stats: dict) -> None:
-    fns_by_id = {fn.footnote_id: fn for fn in document.footnotes}
+    fns_by_uid = {fn.uid: fn for fn in document.footnotes}
     for saved in payload.get("footnotes", []):
-        fid = saved.get("footnote_id")
-        if fid not in fns_by_id:
+        uid = saved.get("uid")
+        if not uid:
+            # Older saves stored only the bare id, which is ambiguous
+            # between footnotes and endnotes; assume a footnote.
+            kind = saved.get("kind") or "footnote"
+            fid = saved.get("footnote_id")
+            uid = f"{kind}:{fid}" if fid else None
+        if uid not in fns_by_uid:
             stats["skipped"] += 1
             continue
-        fn = fns_by_id[fid]
+        fn = fns_by_uid[uid]
         if _footnote_hash(fn) != saved.get("text_hash"):
             stats["mismatched"] += 1
             continue

@@ -235,6 +235,118 @@ class TestCitationBoundaries(unittest.TestCase):
         )
         self.assertFalse(in_citation)
 
+    def test_software_name_is_not_a_citation(self):
+        from qcaa_word_count.citations import find_apa_citations
+
+        self.assertEqual(find_apa_citations("We used Excel (2016) for this."), [])
+        self.assertEqual(
+            find_apa_citations("The fit was made in Fusion (2021)."), [],
+        )
+
+    def test_prose_opener_with_a_year_is_not_a_citation(self):
+        from qcaa_word_count.citations import find_apa_citations
+
+        text = "See the method (refer to the appendix, 2020) for detail."
+        self.assertEqual(find_apa_citations(text), [])
+
+    def test_real_citation_still_detected(self):
+        from qcaa_word_count.citations import find_apa_citations
+
+        self.assertEqual(
+            [m for m, _ in find_apa_citations("Rate rose (Smith, 2020).")],
+            ["(Smith, 2020)"],
+        )
+
+
+class TestRegionRegressions(unittest.TestCase):
+    """Regressions for the reliability audit (structure detection)."""
+
+    def _prepare(self, path):
+        import contextlib, io
+
+        from qcaa_word_count.pipeline import _prepare
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            return _prepare(path)
+
+    def _docx(self, tmp, name, build):
+        import docx
+
+        path = f"{tmp}/{name}"
+        doc = docx.Document()
+        build(doc)
+        doc.save(path)
+        return path
+
+    def test_cover_page_with_a_heading_title_is_excluded(self):
+        from qcaa_word_count.stated import extract_stated_count
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def build(doc):
+                doc.add_heading("10.3 Student Experiment Report", level=1)
+                doc.add_paragraph("By Edward Carroll")
+                doc.add_paragraph("Word Count: 1180")
+                doc.add_heading("Rationale:", level=1)
+                doc.add_paragraph("Temperature affects reaction rates.")
+
+            document = self._prepare(self._docx(tmp, "a.docx", build))
+            regions = [b.region.value for b in document.blocks]
+            self.assertEqual(regions[:3], ["title_page"] * 3)
+            self.assertEqual(regions[3], "body")
+            self.assertEqual(extract_stated_count(document), 1180)
+
+    def test_body_opening_with_its_own_heading_is_body(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def build(doc):
+                doc.add_heading("Introduction", level=1)
+                doc.add_paragraph("The quick brown fox jumps over the lazy dog.")
+                doc.add_heading("Overview", level=1)
+                doc.add_paragraph("More prose follows here.")
+
+            document = self._prepare(self._docx(tmp, "b.docx", build))
+            for block in document.blocks:
+                self.assertEqual(block.region.value, "body", block.text[:30])
+
+    def test_two_body_paragraphs_quoting_links_are_not_references(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def build(doc):
+                doc.add_heading("Introduction", level=1)
+                doc.add_paragraph("Design prose paragraph one explains the method.")
+                doc.add_paragraph(
+                    "I printed the front gear from "
+                    "https://www.thingiverse.com/thing:30139 and it fitted."
+                )
+                doc.add_paragraph(
+                    "The rear gear came from "
+                    "https://www.thingiverse.com/thing:594578 which worked too."
+                )
+
+            document = self._prepare(self._docx(tmp, "c.docx", build))
+            regions = [b.region.value for b in document.blocks]
+            self.assertNotIn("references", regions)
+
+    def test_lettered_appendix_heading_is_an_appendix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def build(doc):
+                doc.add_heading("Introduction", level=1)
+                doc.add_paragraph("Body prose that should count.")
+                doc.add_heading("Appendix A: Raw Data", level=1)
+                doc.add_paragraph("This appendix paragraph has ten words in it.")
+
+            document = self._prepare(self._docx(tmp, "d.docx", build))
+            self.assertEqual(document.blocks[-1].region.value, "appendix")
+
+    def test_references_heading_with_a_parenthetical_is_recognised(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def build(doc):
+                doc.add_heading("Introduction", level=1)
+                doc.add_paragraph("Body prose.")
+                doc.add_heading("References (APA 7)", level=1)
+                doc.add_paragraph("Smith, J. (2020). A book. Publisher.")
+
+            document = self._prepare(self._docx(tmp, "e.docx", build))
+            self.assertEqual(document.blocks[-1].region.value, "references")
+
 
 class TestRunConcatenation(unittest.TestCase):
     """Word splits words across runs; we must not invent spaces."""

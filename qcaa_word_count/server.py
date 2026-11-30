@@ -19,11 +19,13 @@ Only ``127.0.0.1`` is bound, so nothing is exposed to the network.
 from __future__ import annotations
 
 import json
+import secrets
 import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
 from typing import Callable
 
 IDLE_TIMEOUT_SECONDS = 30 * 60
@@ -61,6 +63,24 @@ class _Handler(BaseHTTPRequestHandler):
     def _send_json(self, code: int, payload: dict) -> None:
         body = json.dumps(payload).encode("utf-8")
         self._send(code, body, "application/json; charset=utf-8")
+
+    def _token_ok(self, payload: dict | None = None) -> bool:
+        """Reject writes that did not come from this session's page.
+
+        The server is on localhost, but any web page in the same browser
+        can POST to it. Every write must carry the session token, which
+        only the served page knows (header, query string, or body).
+        """
+        expected = getattr(self.server.state, "token", "")
+        if not expected:
+            return True
+        given = self.headers.get("X-QCAA-Token") or ""
+        if not given:
+            query = parse_qs(urlparse(self.path).query)
+            given = (query.get("token") or [""])[0]
+        if not given and isinstance(payload, dict):
+            given = str(payload.get("_token") or "")
+        return secrets.compare_digest(given, expected)
 
     # -- routes ------------------------------------------------------
     def do_GET(self):  # noqa: N802 - stdlib signature
@@ -102,7 +122,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "expected an object"})
             return
 
-        if self.path == "/api/apply":
+        path_only = urlparse(self.path).path
+        if not self._token_ok(payload):
+            self._send_json(403, {"ok": False, "error": "bad session token"})
+            return
+
+        if path_only == "/api/apply":
             try:
                 result = self._state.apply(payload)
             except Exception as exc:  # noqa: BLE001 - report, don't crash
@@ -111,7 +136,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(200, result)
             return
 
-        if self.path == "/api/quit":
+        if path_only == "/api/quit":
             self._send_json(200, {"ok": True})
             self._state.finished.set()
             return
@@ -131,8 +156,10 @@ class PreviewServer:
         self._port = self._httpd.server_address[1]
         self._idle_timeout = idle_timeout
         self._thread: threading.Thread | None = None
+        self.token = secrets.token_urlsafe(16)
         self._httpd.state = SimpleNamespace(  # type: ignore[attr-defined]
             html=None,
+            token=self.token,
             apply=apply_callback,
             finished=threading.Event(),
             last_activity=time.time(),

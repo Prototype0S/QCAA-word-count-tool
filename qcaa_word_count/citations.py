@@ -153,6 +153,24 @@ _NON_AUTHOR_WORDS = frozenset({
     "according", "stated", "noted", "reported", "says", "said",
     "argued", "argues", "noting", "stating", "arguing",
     "mentioned", "mentions", "discussed", "discusses",
+    # Prose openers that can start a parenthetical with a year but are
+    # never authors: "(Refer to appendix, 2020)", "(shown in trial 2, 2021)".
+    "refer", "see", "note", "compare", "compared", "shown", "showing",
+    "based", "used", "using", "data", "results", "result", "group",
+    "groups", "trial", "trials", "students", "student", "year", "years",
+    "week", "weeks", "day", "days", "month", "months", "term", "terms",
+    "aim", "hypothesis", "method", "methods",
+})
+
+# Product names that look like author surnames in a narrative citation:
+# "Excel (2016)", "Python (2020)". A real report cites people and
+# organisations, not the software version it used.
+_PRODUCT_WORDS = frozenset({
+    "excel", "word", "powerpoint", "python", "micropython", "fusion",
+    "autodesk", "simflow", "paraview", "cura", "windows", "macos", "ios",
+    "google", "microsoft", "github", "arduino", "esp32", "matlab",
+    "origin", "thingiverse", "youtube", "onedrive", "bambu", "opencv",
+    "canva", "chatgpt", "claude", "gemini",
 })
 
 
@@ -161,6 +179,8 @@ def _author_is_plausible(matched: str) -> bool:
     if not m:
         return True
     first = m.group(1).lower()
+    if first in _PRODUCT_WORDS:
+        return False
     if first not in _NON_AUTHOR_WORDS:
         return True
 

@@ -123,12 +123,21 @@ def paragraph_is_list_item(para) -> bool:
 
 
 def cell_text(cell) -> tuple[str, int]:
+    """Text of a table cell, including any text box drawn inside it.
+
+    Text boxes in a *paragraph* become their own blocks, but a text box
+    inside a table cell used to be dropped entirely: the cell's own text
+    walk skips ``w:txbxContent`` and nothing else looked at it.
+    """
     parts: list[str] = []
     total_math = 0
     for para in cell.paragraphs:
         t, m = paragraph_text(para)
         parts.append(t)
         total_math += m
+        for box_text, box_math in paragraph_text_boxes(para):
+            parts.append(box_text)
+            total_math += box_math
     return "\n".join(parts), total_math
 
 

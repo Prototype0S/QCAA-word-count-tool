@@ -532,9 +532,7 @@ summary { cursor:pointer; color:var(--cyan); font-weight:500; }
 .sync-status { align-self: center; font-size: .8rem; color: var(--grey); }
 .sync-status.saved { color: var(--green); }
 .sync-status.error { color: var(--red); }
-body.offline .decision-panel,
-body.offline .block-chip,
-body.offline .table-choices { display: none; }
+body.offline #sync-status { opacity: .75; }
 
 .kbd {
   display: inline-block;
@@ -731,6 +729,7 @@ const TABLE_ANSWERS = {{table_answers}};
 // server URL when the tool is running an interactive session, in which
 // case every decision is posted back and saved as it is made.
 const SERVER_URL = {{server_url}};
+const SERVER_TOKEN = {{server_token}};
 
 (function () {
   // ==========================================================
@@ -1353,6 +1352,15 @@ const SERVER_URL = {{server_url}};
     };
   }
 
+  // Every write needs the per-session token, so another page open in
+  // the same browser cannot post to this local server.
+  function apiUrl(path) {
+    if (!SERVER_URL) return path;
+    const sep = path.indexOf('?') === -1 ? '?' : '&';
+    return SERVER_URL + path + (SERVER_TOKEN ? sep + 'token=' +
+                                encodeURIComponent(SERVER_TOKEN) : '');
+  }
+
   function requestApply() {
     if (!SERVER_URL) return;
     setSync('', 'saving…');
@@ -1396,7 +1404,7 @@ const SERVER_URL = {{server_url}};
     if (!SERVER_URL || inFlight) { queued = Boolean(SERVER_URL); return; }
     inFlight = true;
     try {
-      const response = await fetch(SERVER_URL + 'api/apply', {
+      const response = await fetch(apiUrl('api/apply'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildPayload()),
@@ -2094,6 +2102,8 @@ const SERVER_URL = {{server_url}};
   if (!SERVER_URL) {
     document.body.classList.add('offline');
     if (doneBtn) doneBtn.style.display = 'none';
+    setSync('', 'offline copy — changes are not saved; use Save overrides '
+                + 'to download them');
   } else {
     setSync('', 'connected — changes save automatically');
     if (doneBtn) {
@@ -2106,7 +2116,7 @@ const SERVER_URL = {{server_url}};
         }
         await doApply();
         try {
-          await fetch(SERVER_URL + 'api/quit', { method: 'POST', body: '{}' });
+          await fetch(apiUrl('api/quit'), { method: 'POST', body: '{}' });
         } catch (e) { /* the session is already closing */ }
         doneBtn.disabled = true;
         setSync('saved', 'finished — you can close this tab');
@@ -2115,7 +2125,7 @@ const SERVER_URL = {{server_url}};
     window.addEventListener('beforeunload', () => {
       try {
         navigator.sendBeacon(
-          SERVER_URL + 'api/apply',
+          apiUrl('api/apply'),
           new Blob([JSON.stringify(buildPayload())],
                    { type: 'application/json' })
         );

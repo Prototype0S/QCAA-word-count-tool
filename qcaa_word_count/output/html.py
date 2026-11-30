@@ -696,10 +696,11 @@ def _footnotes_html(document: Document) -> str:
         is_counted = fn.answer == "count"
         state = "counted" if is_counted else "excluded"
         suggestion = fn.suggestion
+        label = "Endnote" if fn.kind == "endnote" else "Footnote"
         rows.append(
-            f'<li class="decision-row" data-footnote-id="{html.escape(fn.footnote_id)}" '
+            f'<li class="decision-row" data-footnote-id="{html.escape(fn.uid)}" '
             f'data-original-decision="{state}" data-words="{counted}">'
-            f'<span class="decision-name">Footnote {html.escape(fn.footnote_id)}'
+            f'<span class="decision-name">{label} {html.escape(fn.footnote_id)}'
             f'<span class="muted"> — {fn.kind}, suggested {suggestion}, '
             f'{counted} countable word(s)</span></span>'
             f'<span class="decision-state" data-state="{state}">{state}</span>'
@@ -759,7 +760,8 @@ def _citations_html(document: Document) -> str:
 # ---------------------------------------------------------------------------
 
 def build_html_preview(document: Document, result: dict,
-                       server_url: str | None = None) -> str:
+                       server_url: str | None = None,
+                       server_token: str | None = None) -> str:
     body = []
     cite_map = _citation_ranges(document)
     for kind, obj in interleaved_items(document):
@@ -789,6 +791,7 @@ def build_html_preview(document: Document, result: dict,
         "footnotes_html": fragments["footnotes"],
         "citations_html": fragments["citations"],
         "server_url": json.dumps(server_url or ""),
+        "server_token": json.dumps(server_token or ""),
         "summary_json": summary_json,
         "original_total": str(result["total"]),
         "reading_minutes": str(reading_minutes),

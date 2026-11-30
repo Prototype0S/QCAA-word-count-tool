@@ -223,6 +223,16 @@ class Footnote:
     answer: Optional[Literal["exclude", "count"]] = None
     answer_record: DecisionRecord = field(default_factory=DecisionRecord)
 
+    @property
+    def uid(self) -> str:
+        """Unique across both parts of the file.
+
+        Word numbers footnotes and endnotes independently, so both can
+        have ``w:id="2"``. Keying decisions by the bare id collided and
+        applied one answer to both notes.
+        """
+        return f"{self.kind}:{self.footnote_id}"
+
 
 @dataclass
 class Document:

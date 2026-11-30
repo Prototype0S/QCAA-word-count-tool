@@ -79,9 +79,11 @@ saves your choices immediately.
 - tables — count the table's words, exclude it, or count the header row only
   (numbers, symbols and equations inside a counted table still don't count)
 - captions, text boxes and appendixes — count or exclude each one
+  (captions are *suggested* excluded: QCAA treats visual elements as
+  excluded, but count them if your marker wants captions included)
 - footnotes/endnotes — bibliographic or commentary
 - citations — any the detector flagged that should actually count
-- sections — references, contents, abstract, title page
+- sections — references, contents, abstract, title page, appendix
 - individual words — Ctrl+click any coloured word
 
 When you are finished, press **Done** in the page (or Ctrl+C in the

@@ -50,7 +50,7 @@ def export_decisions(document: Document, result: dict, format: str = "json") -> 
             for c in document.citations
         ],
         "footnotes": [
-            {"id": f.footnote_id, "kind": f.kind, "text": f.text,
+            {"uid": f.uid, "id": f.footnote_id, "kind": f.kind, "text": f.text,
              "suggestion": f.suggestion, "answer": f.answer}
             for f in document.footnotes
         ],

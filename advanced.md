@@ -303,6 +303,12 @@ answer prompts.
 Every run saves your decisions to `<filename>_qcaa_decisions.json` next
 to your `.docx`. The next run restores them automatically.
 
+The file records the document's modification time. If the `.docx` has
+changed since it was written, the tool says so at load: block and word
+decisions are matched by text, so an edited document can shift what a
+saved choice applies to. `--reset` starts fresh. Writes are atomic (temp
+file + rename), so an interrupted save can't truncate your decisions.
+
 ### `--no-save` — don't write the file this run
 
 ```
@@ -569,9 +575,12 @@ Don't edit it directly — just look at it.
 ### "The tool is asking me the same question every time"
 
 The saved decisions file might not be matching the current document
-(e.g. you renamed a heading, moved a table, or edited a caption). The
-tool restores decisions that still match; anything that changed gets
-re-asked.
+(e.g. you renamed a heading, moved a table, or edited a caption) — the
+tool prints a warning when the .docx has changed since the file was
+saved. It restores decisions that still match; anything that changed gets
+re-asked. Identical paragraphs and identical tables are matched by
+occurrence, so overriding the second of two copies restores onto the
+second one.
 
 If this happens a lot, the workflow is:
 1. Fix all the decisions once with `--review`

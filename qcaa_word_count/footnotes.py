@@ -63,7 +63,7 @@ def read_footnotes_from_docx(path: str) -> list[Footnote]:
                     if ntype in ("separator", "continuationSeparator", "continuationNotice"):
                         continue
                     note_id = note.get(f"{_W}id") or ""
-                    text = "".join(t.text or "" for t in note.iter(f"{_W}t")).strip()
+                    text = _note_text(note)
                     if not text:
                         continue
                     footnotes.append(Footnote(
@@ -72,6 +72,24 @@ def read_footnotes_from_docx(path: str) -> list[Footnote]:
     except (zipfile.BadZipFile, OSError):
         pass
     return footnotes
+
+
+def _note_text(note) -> str:
+    """Join a note's text the way Word renders it.
+
+    Runs are concatenated with no invented spaces (Word splits words
+    across runs), but tabs and line breaks are real separators and were
+    previously dropped, gluing "1" onto the following word.
+    """
+    parts: list[str] = []
+    for node in note.iter():
+        if node.tag == f"{_W}t":
+            parts.append(node.text or "")
+        elif node.tag == f"{_W}tab":
+            parts.append(" ")
+        elif node.tag in (f"{_W}br", f"{_W}cr"):
+            parts.append("\n")
+    return "".join(parts).strip()
 
 
 def apply_footnote_suggestions(document: Document) -> None:

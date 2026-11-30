@@ -661,10 +661,24 @@ class TestAnalysisRefresh(unittest.TestCase):
                 request = urllib.request.Request(
                     server.url + "api/apply",
                     data=_json.dumps({"tables": {"0": "count_all"}}).encode(),
-                    headers={"Content-Type": "application/json"},
+                    headers={"Content-Type": "application/json",
+                             "X-QCAA-Token": server.token},
                 )
                 with urllib.request.urlopen(request, timeout=30) as response:
                     data = _json.loads(response.read().decode("utf-8"))
+
+                # A page that does not know the session token cannot
+                # rewrite the decisions.
+                import urllib.error
+                forged = urllib.request.Request(
+                    server.url + "api/apply",
+                    data=b'{"tables": {}}',
+                    headers={"Content-Type": "application/json"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(forged, timeout=30)
+                self.assertEqual(ctx.exception.code, 403)
+                ctx.exception.close()
             finally:
                 server.stop()
 
@@ -673,6 +687,205 @@ class TestAnalysisRefresh(unittest.TestCase):
             self.assertIn(
                 "counted (words only)", data["html"]["tables"],
             )
+
+
+class TestReliabilityFixes(unittest.TestCase):
+    """Regressions for the reliability audit (wrong-block / wrong-count bugs)."""
+
+    def test_duplicate_blocks_restore_the_one_that_was_overridden(self):
+        from qcaa_word_count.model import Decision
+        from qcaa_word_count.pipeline import _prepare
+        from qcaa_word_count.state import load_decisions, save_decisions
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            doc.add_paragraph("Repeated line.")
+            doc.add_paragraph("Middle prose sentence here.")
+            doc.add_paragraph("Repeated line.")
+            doc.save(path)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+            targets = [b for b in document.blocks if b.text.strip() == "Repeated line."]
+            targets[1].region_record.as_manual_override(
+                Decision.EXCLUDE, reason="second one only",
+            )
+            save_path = os.path.join(tmp, "d.json")
+            save_decisions(document, path, save_path=save_path, total=1)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                reloaded = _prepare(path)
+            load_decisions(reloaded, save_path, docx_path=path)
+            same = [b for b in reloaded.blocks if b.text.strip() == "Repeated line."]
+            self.assertEqual(same[0].region_record.decision.value, "count")
+            self.assertEqual(same[1].region_record.decision.value, "exclude")
+
+    def test_identical_tables_keep_their_own_answers(self):
+        from qcaa_word_count.model import TableAnswer
+        from qcaa_word_count.pipeline import _prepare
+        from qcaa_word_count.state import load_decisions, save_decisions
+        from qcaa_word_count.tables import apply_table_answer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            doc.add_paragraph("Prose.")
+            for _ in range(2):
+                table = doc.add_table(rows=2, cols=2)
+                table.cell(0, 0).text = "Mass"
+                table.cell(0, 1).text = "Force"
+                table.cell(1, 0).text = "5"
+                table.cell(1, 1).text = "98"
+            doc.save(path)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+            for table, answer in zip(document.tables,
+                                     (TableAnswer.EXCLUDE_ALL,
+                                      TableAnswer.HEADERS_ONLY)):
+                table.answer = answer
+                apply_table_answer(table, answer, "test")
+            save_path = os.path.join(tmp, "d.json")
+            save_decisions(document, path, save_path=save_path, total=1)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                reloaded = _prepare(path)
+            load_decisions(reloaded, save_path, docx_path=path)
+            self.assertEqual(
+                [t.answer.value if t.answer else None for t in reloaded.tables],
+                ["exclude_all", "headers_only"],
+            )
+
+    def test_footnote_and_endnote_with_the_same_id_do_not_collide(self):
+        from qcaa_word_count.model import Document, Footnote
+        from qcaa_word_count.pipeline import _apply_user_overrides
+
+        document = Document(filename="t.docx")
+        document.footnotes = [
+            Footnote(footnote_id="1", text="A note.", kind="footnote"),
+            Footnote(footnote_id="1", text="An endnote.", kind="endnote"),
+        ]
+        _apply_user_overrides(document, {"footnotes": {"endnote:1": "count"}})
+        self.assertIsNone(document.footnotes[0].answer)
+        self.assertEqual(document.footnotes[1].answer, "count")
+
+    def test_changed_docx_is_reported_on_load(self):
+        from qcaa_word_count.pipeline import _prepare
+        from qcaa_word_count.state import load_decisions, save_decisions
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            _make_docx(["One two three."], path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+            save_path = os.path.join(tmp, "d.json")
+            save_decisions(document, path, save_path=save_path, total=3)
+            os.utime(path, (0, 0))          # pretend the .docx changed
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                reloaded = _prepare(path)
+            stats = load_decisions(reloaded, save_path, docx_path=path)
+            self.assertTrue(stats["docx_changed"])
+
+    def test_save_leaves_no_temp_file(self):
+        from qcaa_word_count.pipeline import _prepare
+        from qcaa_word_count.state import save_decisions
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            _make_docx(["One two three."], path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+            save_path = save_decisions(document, path, total=3)
+            self.assertTrue(os.path.isfile(save_path))
+            self.assertEqual(
+                [n for n in os.listdir(tmp) if n.endswith(".tmp")], [],
+            )
+            with open(save_path, encoding="utf-8") as f:
+                json.load(f)   # still valid JSON
+
+    def test_ambiguous_table_suggests_counting(self):
+        from qcaa_word_count.interactive import resolve_all
+        from qcaa_word_count.pipeline import _prepare
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            table = doc.add_table(rows=3, cols=2)
+            rows = [("Design", "Advantage"), ("Flying wing", "Low drag"),
+                    ("Conventional", "Cheap")]
+            for r, (a, b) in enumerate(rows):
+                table.cell(r, 0).text = a
+                table.cell(r, 1).text = b
+            doc.save(path)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+                resolve_all(document, suggestions_only=True)
+            self.assertEqual(document.tables[0].suggestion.value, "ambiguous")
+            self.assertEqual(document.tables[0].answer.value, "count_all")
+
+    def test_caption_suggestion_excludes(self):
+        from qcaa_word_count.interactive import resolve_all
+        from qcaa_word_count.pipeline import _prepare
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            doc.add_paragraph("The reaction rate rose with temperature.")
+            doc.add_paragraph("Figure 1: Reaction rate versus temperature.")
+            doc.save(path)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+                resolve_all(document, suggestions_only=True)
+            captions = [b for b in document.blocks if b.is_visual]
+            self.assertTrue(captions)
+            for block in captions:
+                self.assertEqual(block.region_record.decision.value, "exclude")
+
+    def test_statistics_count_table_words(self):
+        from qcaa_word_count.count import count_words
+        from qcaa_word_count.interactive import resolve_all
+        from qcaa_word_count.output import compute_statistics
+        from qcaa_word_count.pipeline import _prepare
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            doc.add_paragraph("alpha beta gamma delta.")
+            table = doc.add_table(rows=1, cols=2)
+            table.cell(0, 0).text = "one two"
+            table.cell(0, 1).text = "three four"
+            doc.save(path)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+                resolve_all(document, auto_accept=True)
+            result = count_words(document)
+            stats = compute_statistics(document, result)
+            self.assertEqual(stats["total_alpha_words"], result["total"])
+
+    def test_text_box_inside_a_table_cell_is_counted(self):
+        from qcaa_word_count.pipeline import _prepare
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            table = doc.add_table(rows=1, cols=1)
+            _add_text_box(table.cell(0, 0).paragraphs[0], "Callout word")
+            doc.save(path)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+            self.assertIn("Callout word", document.tables[0].rows[0][0].text)
 
 
 class TestCliFlags(unittest.TestCase):

@@ -9,7 +9,10 @@ from .model import (
 )
 
 CALC_OPERATOR_CHARS = set("+-*/=×÷^<>≤≥≈√")
-PROSE_RUN_RE = re.compile(r"\b[a-z]{2,}(?:\s+[a-z]{2,}){2,}\b")
+# A cell "reads as prose" when it holds at least two words. Requiring
+# three missed short cells ("Flying wing", "Low drag"), which pushed
+# information tables into AMBIGUOUS and then into a suggested exclude.
+PROSE_RUN_RE = re.compile(r"\b[a-z]{2,}(?:\s+[a-z]{2,}){1,}\b")
 
 
 def classify_table(table: Table) -> tuple[TableClass, float]:
@@ -63,9 +66,16 @@ def classify_table(table: Table) -> tuple[TableClass, float]:
 
 
 def suggest_table_answer(table: Table) -> TableAnswer:
-    if table.suggestion == TableClass.INFORMATION:
-        return TableAnswer.COUNT_ALL
-    return TableAnswer.EXCLUDE_ALL
+    """Suggested answer for a table the tool isn't sure about.
+
+    Only tables that look like *calculations* or *raw data* are suggested
+    for exclusion. An ambiguous table (short phrase cells, no numbers)
+    is suggested for counting: dropping an information table silently
+    undercounts, which is the worse error for a student.
+    """
+    if table.suggestion in (TableClass.CALCULATION, TableClass.RAW_DATA):
+        return TableAnswer.EXCLUDE_ALL
+    return TableAnswer.COUNT_ALL
 
 
 def table_has_strong_default(table: Table) -> bool:

@@ -188,12 +188,18 @@ def _apply_user_overrides(document: Document, overrides: dict) -> dict:
 
     # ---- Footnote overrides ------------------------------------------
     if footnote_overrides:
-        by_id = {fn.footnote_id: fn for fn in document.footnotes}
+        by_uid = {fn.uid: fn for fn in document.footnotes}
         for key, want in footnote_overrides.items():
             if want not in ("count", "exclude"):
                 stats["skipped"] += 1
                 continue
-            fn = by_id.get(str(key))
+            fn = by_uid.get(str(key))
+            if fn is None:
+                # Older override files keyed footnotes by the bare id.
+                legacy = [f for f in document.footnotes
+                          if f.footnote_id == str(key)]
+                if len(legacy) == 1:
+                    fn = legacy[0]
             if fn is None:
                 stats["skipped"] += 1
                 continue
@@ -241,6 +247,7 @@ def _default_html_path(docx_path: str) -> str:
 
 
 _SAVE_WARNING_SHOWN = False
+_DOCX_WARNING_SHOWN = False
 
 
 def _save_or_warn(document: Document, path: str, total: int,
@@ -368,7 +375,8 @@ def run(path: str, *, mode: str = "interactive",
     document = _prepare(path)
 
     if load:
-        stats = _load_saved_decisions(document, save_path, load)
+        stats = _load_saved_decisions(document, save_path, load, path)
+        _warn_if_docx_changed(stats)
         if stats["loaded"]:
             restored = stats["restored"]
             mismatched = stats["mismatched"]
@@ -379,6 +387,11 @@ def run(path: str, *, mode: str = "interactive",
                 print(grey(msg))
 
     _print_summary_line(document)
+    if getattr(document, "_title_page_promoted", False):
+        print(yellow("  No cover-page signature found — the opening lines were "
+                     "treated as body text."))
+        print(grey("  If that was a real cover page, exclude those blocks in "
+                   "the Sections panel."))
     _print_region_debug(document)
 
     # ---- Resolve decisions -----------------------------------------
@@ -529,7 +542,8 @@ def recompute_with_overrides(path: str, mode: str, overrides: dict,
     the same answer, whatever order the user clicked in.
     """
     document = _prepare(path)
-    _load_saved_decisions(document, default_save_path(path), load)
+    _warn_if_docx_changed(
+        _load_saved_decisions(document, default_save_path(path), load, path))
     if mode in ("review", "check"):
         resolve_all(document, suggestions_only=True)
     else:
@@ -549,7 +563,7 @@ def recompute_with_overrides(path: str, mode: str, overrides: dict,
 
 
 def _load_saved_decisions(document: Document, save_path: str,
-                          load: bool) -> dict:
+                          load: bool, docx_path: str | None = None) -> dict:
     """Load saved decisions, then re-apply citation exclusions.
 
     ``_prepare`` applies citations before the decisions file is read, so
@@ -558,10 +572,23 @@ def _load_saved_decisions(document: Document, save_path: str,
     live path. Re-applying here keeps the two in step.
     """
     if not load:
-        return {"restored": 0, "skipped": 0, "mismatched": 0, "loaded": False}
-    stats = load_decisions(document, save_path)
+        return {"restored": 0, "skipped": 0, "mismatched": 0,
+                "loaded": False, "docx_changed": False}
+    stats = load_decisions(document, save_path, docx_path=docx_path)
     apply_citation_exclusions(document)
     return stats
+
+
+def _warn_if_docx_changed(stats: dict) -> None:
+    global _DOCX_WARNING_SHOWN
+    if not stats.get("docx_changed") or _DOCX_WARNING_SHOWN:
+        return
+    _DOCX_WARNING_SHOWN = True
+    print(yellow("  ⚠ This .docx has changed since the saved decisions were "
+                 "written."))
+    print(grey("    Saved section and word decisions may now point at "
+               "different text;\n    check the preview, or re-run with "
+               "--reset to start fresh."))
 
 
 def _browser_apply_response(path: str, mode: str, payload: dict, *,
@@ -627,7 +654,8 @@ def _run_browser_session(*, path: str, mode: str, document: Document,
 
     try:
         html_text = build_html_preview(document, result,
-                                       server_url=server.url)
+                                       server_url=server.url,
+                                       server_token=server.token)
         with open(html_file, "w", encoding="utf-8") as f:
             f.write(html_text)
         server.set_html(html_text)
