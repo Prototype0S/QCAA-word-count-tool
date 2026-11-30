@@ -8,7 +8,7 @@ from .citations import apply_citation_exclusions, collect_citations
 from .count import count_words
 from .diff import print_diff
 from .footnotes import apply_footnote_suggestions, read_footnotes_from_docx
-from .helpers import apply_span_decisions_for_block, classify_span, is_equation_heavy_block
+from .helpers import apply_span_decisions_for_block
 from .ingest import ingest
 from .interactive import resolve_all
 from .model import Decision, DecisionRecord, Document, Region, TableAnswer
@@ -21,7 +21,7 @@ from .regions import (
 )
 from .state import default_save_path, load_decisions, save_decisions
 from .stated import extract_stated_count
-from .tables import classify_table
+from .tables import apply_table_answer, classify_table
 
 
 def _apply_span_decisions(document: Document) -> None:
@@ -29,30 +29,63 @@ def _apply_span_decisions(document: Document) -> None:
         apply_span_decisions_for_block(block)
 
 
-def _apply_user_overrides(document: Document, overrides: dict) -> None:
-    """Apply browser-toggled overrides from the interactive HTML preview.
+def _apply_user_overrides(document: Document, overrides: dict) -> dict:
+    """Apply decisions made in the interactive HTML preview.
 
-    Handles both span-level overrides (individual words) and table-level
-    overrides (whole tables toggled via the caption).
+    Accepts these override kinds (all optional):
 
-    Accepts any of these shapes:
-      - new:    {"spans": {...}, "tables": {...}, "total": N}
-      - legacy: {"overrides": <either of the above>}
-      - legacy: {span_id: "count"|"exclude"}   (flat dict)
+      spans      {span_id: "count"|"exclude"}          individual words
+      tables     {table_index: "count_all"|"exclude_all"|"headers_only"}
+      blocks     {block_index: "count"|"exclude"}       captions, appendixes,
+                                                        text boxes, whole regions
+      footnotes  {footnote_id: "count"|"exclude"}
+      citations_counted ["(Smith, 2020)", ...]          citations the user says
+                                                        are NOT citations
+
+    Also accepts the legacy shapes: {"overrides": {...}}, a flat
+    {span_id: decision} dict, and {"spans": ..., "tables": ...} only.
+
+    Returns counts of what was applied, for the caller to log.
     """
+    stats = {"spans": 0, "tables": 0, "blocks": 0, "footnotes": 0,
+             "citations": 0, "skipped": 0}
     if not overrides:
-        return
+        return stats
 
     # Unwrap the legacy {"overrides": {...}} envelope.
     if "overrides" in overrides and not ("spans" in overrides or "tables" in overrides):
         overrides = overrides["overrides"]
 
-    if "spans" in overrides or "tables" in overrides:
+    if ("spans" in overrides or "tables" in overrides or "blocks" in overrides
+            or "footnotes" in overrides or "citations_counted" in overrides):
         span_overrides = overrides.get("spans") or {}
         table_overrides = overrides.get("tables") or {}
     else:
         span_overrides = overrides
         table_overrides = {}
+    block_overrides = overrides.get("blocks") or {}
+    footnote_overrides = overrides.get("footnotes") or {}
+    citations_counted = overrides.get("citations_counted") or []
+
+    # ---- Citations the user says should count -------------------------
+    # Removing a citation is not enough: apply_citation_exclusions is
+    # additive, so the spans it previously excluded must be reclassified
+    # first, then the remaining citations re-applied.
+    if citations_counted:
+        wanted = {str(t).strip().lower() for t in citations_counted}
+        before = len(document.citations)
+        document.citations = [
+            c for c in document.citations
+            if c.text.strip().lower() not in wanted
+        ]
+        stats["citations"] = before - len(document.citations)
+        _apply_span_decisions(document)
+        for table in document.tables:
+            if table.answer is not None:
+                apply_table_answer(
+                    table, table.answer, reason="Reapplied saved decision",
+                )
+        apply_citation_exclusions(document)
 
     # ---- Index every span by (block_index, char_start) ---------------
     spans_by_id: dict[str, object] = {}
@@ -67,11 +100,9 @@ def _apply_user_overrides(document: Document, overrides: dict) -> None:
                 spans_by_id[sid] = span
 
     # ---- Span overrides ----------------------------------------------
-    applied_spans = 0
-    skipped_spans = 0
     for key, want in span_overrides.items():
         if want not in ("count", "exclude"):
-            skipped_spans += 1
+            stats["skipped"] += 1
             continue
         span = spans_by_id.get(key)
         if span is None and ":" not in key:
@@ -85,7 +116,7 @@ def _apply_user_overrides(document: Document, overrides: dict) -> None:
                 if span is not None:
                     break
         if span is None:
-            skipped_spans += 1
+            stats["skipped"] += 1
             continue
         span.decision_record = DecisionRecord(
             decision=Decision.COUNT if want == "count" else Decision.EXCLUDE,
@@ -94,75 +125,113 @@ def _apply_user_overrides(document: Document, overrides: dict) -> None:
             reason="User toggle from HTML preview",
             source="manual",
         )
-        applied_spans += 1
+        stats["spans"] += 1
 
     # ---- Table overrides ---------------------------------------------
-    applied_tables = 0
-    skipped_tables = 0
     for key, answer in table_overrides.items():
-        if answer not in ("count_all", "exclude_all"):
-            skipped_tables += 1
+        if answer not in ("count_all", "exclude_all", "headers_only"):
+            stats["skipped"] += 1
             continue
         try:
             table_idx = int(key)
         except (ValueError, TypeError):
-            skipped_tables += 1
+            stats["skipped"] += 1
             continue
         table = next((t for t in document.tables if t.table_index == table_idx),
                      None)
         if table is None:
-            skipped_tables += 1
+            stats["skipped"] += 1
             continue
 
-        for cell in table.iter_cells():
-            equation_heavy = (
-                is_equation_heavy_block(cell) if answer == "count_all" else False
-            )
-            for span in cell.spans:
-                if span.decision_record.rule_id == "I-USER-OVERRIDE":
-                    continue
-                if answer == "exclude_all":
-                    span.decision_record = DecisionRecord(
-                        decision=Decision.EXCLUDE,
-                        rule_id="I-USER-TABLE-OVERRIDE",
-                        confidence=1.0,
-                        reason="User table toggle from HTML preview",
-                        source="manual",
-                    )
-                else:
-                    span_type, rec = classify_span(
-                        span.text, equation_heavy=equation_heavy,
-                    )
-                    span.span_type = span_type
-                    span.decision_record = rec
-
-        table.answer = (
-            TableAnswer.EXCLUDE_ALL if answer == "exclude_all"
-            else TableAnswer.COUNT_ALL
+        apply_table_answer(
+            table, TableAnswer(answer),
+            reason="User choice from HTML preview",
         )
-        applied_tables += 1
+        table.answer = TableAnswer(answer)
+        stats["tables"] += 1
+
+    # ---- Block overrides (captions, appendixes, text boxes, regions) --
+    if block_overrides:
+        by_index = {b.block_index: b for b in document.blocks}
+        for key, want in block_overrides.items():
+            if want not in ("count", "exclude"):
+                stats["skipped"] += 1
+                continue
+            try:
+                block = by_index.get(int(key))
+            except (ValueError, TypeError):
+                block = None
+            if block is None:
+                stats["skipped"] += 1
+                continue
+            # Whole-region overrides arrive as one key per block; record
+            # the first one that applies so the reason stays honest.
+            if want == "count":
+                block.region_record = DecisionRecord(
+                    decision=Decision.COUNT,
+                    rule_id="I-USER-BLOCK-OVERRIDE",
+                    confidence=1.0,
+                    reason="User counted this section in the HTML preview",
+                    source="manual",
+                )
+                apply_span_decisions_for_block(block)
+            else:
+                block.region_record = DecisionRecord(
+                    decision=Decision.EXCLUDE,
+                    rule_id="I-USER-BLOCK-OVERRIDE",
+                    confidence=1.0,
+                    reason="User excluded this section in the HTML preview",
+                    source="manual",
+                )
+            stats["blocks"] += 1
+
+    # ---- Footnote overrides ------------------------------------------
+    if footnote_overrides:
+        by_id = {fn.footnote_id: fn for fn in document.footnotes}
+        for key, want in footnote_overrides.items():
+            if want not in ("count", "exclude"):
+                stats["skipped"] += 1
+                continue
+            fn = by_id.get(str(key))
+            if fn is None:
+                stats["skipped"] += 1
+                continue
+            fn.answer = want  # type: ignore[assignment]
+            fn.answer_record = DecisionRecord(
+                decision=(Decision.COUNT if want == "count"
+                          else Decision.EXCLUDE),
+                rule_id="F-USER",
+                confidence=1.0,
+                reason="User choice from HTML preview",
+                source="manual",
+            )
+            stats["footnotes"] += 1
 
     # ---- Citation exclusions must be re-applied ---------------------
     # count_all re-classifies cell spans, which can silently overwrite
     # I-CITATION decisions. The apply pass is safe to run multiple times
     # (it preserves I-USER-OVERRIDE and MANUAL spans), so we run it
     # unconditionally to catch any citations we just clobbered.
-    if applied_tables:
+    if stats["tables"] or stats["blocks"]:
         apply_citation_exclusions(document)
 
-    total_applied = applied_spans + applied_tables
-    if total_applied:
-        parts = []
-        if applied_spans:
-            parts.append(f"{applied_spans} span")
-        if applied_tables:
-            parts.append(f"{applied_tables} table")
-        print(grey(f"  Applied {total_applied} user override(s) "
-                   f"({', '.join(parts)}) from HTML preview"))
-    if skipped_spans or skipped_tables:
-        skip_total = skipped_spans + skipped_tables
-        print(grey(f"  ({skip_total} override(s) skipped — "
-                   f"span no longer present)"))
+    return stats
+
+
+def _log_override_stats(stats: dict) -> None:
+    parts = []
+    for key, label in (("spans", "word"), ("tables", "table"),
+                       ("blocks", "section"), ("footnotes", "footnote"),
+                       ("citations", "citation")):
+        n = stats.get(key) or 0
+        if n:
+            parts.append(f"{n} {label}{'s' if n != 1 else ''}")
+    if parts:
+        print(grey(f"  Applied your preview decisions: {', '.join(parts)}"))
+    skipped = stats.get("skipped") or 0
+    if skipped:
+        print(grey(f"  ({skipped} decision(s) skipped — "
+                   f"no longer present in the document)"))
 
 
 def _default_html_path(docx_path: str) -> str:
@@ -218,15 +287,24 @@ def run(path: str, *, mode: str = "interactive",
         export_format: str | None = None,
         export_path: str | None = None,
         html_path: str | None = None,
-        overrides: dict | None = None) -> int:
+        overrides: dict | None = None,
+        serve: bool = True) -> int:
     """Run the tool. `mode` is one of:
         review, include-all, summary, preview, check
+
+    With ``serve=True`` (the default) the ambiguous decisions are made in
+    the HTML preview: a local server keeps the page and this process in
+    sync, and every change is written straight to the decisions file.
+    Odd decisions still fall back to the terminal prompts when
+    ``--no-serve`` is used or the server cannot start.
     """
     if not os.path.isfile(path):
         print(red(f"Couldn't find a file at: {path}"))
         return 2
     if not path.lower().endswith(".docx"):
         print(red(f"'{path}' doesn't look like a .docx file."))
+        print(grey("  If it's an older .doc file, open it in Word and use "
+                   "File > Save As > Word Document (.docx)."))
         return 2
 
     save_path = default_save_path(path)
@@ -243,7 +321,7 @@ def run(path: str, *, mode: str = "interactive",
     document = _prepare(path)
 
     if load:
-        stats = load_decisions(document, save_path)
+        stats = _load_saved_decisions(document, save_path, load)
         if stats["loaded"]:
             restored = stats["restored"]
             mismatched = stats["mismatched"]
@@ -256,8 +334,17 @@ def run(path: str, *, mode: str = "interactive",
     _print_summary_line(document)
     _print_region_debug(document)
 
-    # ---- Resolve decisions (all modes) ------------------------------
-    if mode in ("summary", "preview"):
+    # ---- Resolve decisions -----------------------------------------
+    # In browser mode the document still needs a complete set of
+    # decisions before it can be rendered; suggestions are applied and
+    # every one of them stays overridable in the page.
+    browser_decisions = serve and mode in ("review", "include-all",
+                                           "preview", "check")
+    if mode == "summary":
+        resolve_all(document, auto_accept=True)
+    elif browser_decisions:
+        resolve_all(document, suggestions_only=True)
+    elif mode == "preview":
         resolve_all(document, auto_accept=True)
     elif mode == "include-all":
         print()
@@ -268,7 +355,7 @@ def run(path: str, *, mode: str = "interactive",
         resolve_all(document, auto_accept=False)
 
     if overrides:
-        _apply_user_overrides(document, overrides)
+        _log_override_stats(_apply_user_overrides(document, overrides))
 
     # ---- Early-exit: summary mode ----------------------------------
     if mode == "summary":
@@ -282,8 +369,8 @@ def run(path: str, *, mode: str = "interactive",
         print(f"{document.filename}\t{result['total']}")
         return 0
 
-    # ---- Early-exit: preview mode ----------------------------------
-    if mode == "preview":
+    # ---- Early-exit: preview mode, no browser session --------------
+    if mode == "preview" and not browser_decisions:
         result = count_words(document)
         _snapshot_sections(document, result)
         html_file = write_html_preview(
@@ -349,14 +436,23 @@ def run(path: str, *, mode: str = "interactive",
     print()
     print_ansi_preview(document)
     print()
-    html_file = write_html_preview(
-        document, result,
-        output_path=html_path or _default_html_path(path),
-        open_browser=open_browser,
-    )
-    print(f"{bold('HTML preview written to:')} {cyan(html_file)}")
-    if not open_browser:
-        print(grey("  (Browser opening skipped — --no-open was used.)"))
+
+    html_file = html_path or _default_html_path(path)
+    if browser_decisions:
+        document, result = _run_browser_session(
+            path=path, mode=mode, document=document, result=result,
+            html_file=html_file, open_browser=open_browser,
+            save=save, load=load,
+        )
+    else:
+        write_html_preview(
+            document, result,
+            output_path=html_file,
+            open_browser=open_browser,
+        )
+        print(f"{bold('HTML preview written to:')} {cyan(html_file)}")
+        if not open_browser:
+            print(grey("  (Browser opening skipped — --no-open was used.)"))
     print()
     print_report(document, result)
 
@@ -364,13 +460,122 @@ def run(path: str, *, mode: str = "interactive",
         out = export_decisions(document, result, format=export_format)
         if export_path is None:
             base = os.path.splitext(path)[0]
-            export_path = f"{base}_qcaa_decisions.{export_format}"
+            export_path = f"{base}_qcaa_audit.{export_format}"
         with open(export_path, "w", encoding="utf-8") as f:
             f.write(out)
         print()
         print(f"{bold('Decision log written to:')} {cyan(export_path)}")
 
     return 0
+
+
+def recompute_with_overrides(path: str, mode: str, overrides: dict,
+                             *, save: bool = True,
+                             load: bool = True) -> tuple[Document, dict]:
+    """Rebuild the document from the .docx and apply a full override set.
+
+    Stateless on purpose: the preview sends its complete state on every
+    change, so applying it to a freshly parsed document always produces
+    the same answer, whatever order the user clicked in.
+    """
+    document = _prepare(path)
+    _load_saved_decisions(document, default_save_path(path), load)
+    if mode in ("review", "preview", "check"):
+        resolve_all(document, suggestions_only=True)
+    else:
+        resolve_all(document, auto_accept=True)
+
+    _apply_user_overrides(document, overrides or {})
+    # A restored block decision can promote a reference list to counted
+    # text; the citations inside it must still be excluded.
+    apply_citation_exclusions(document)
+
+    result = count_words(document)
+    result["stated_count"] = extract_stated_count(document)
+    _snapshot_sections(document, result)
+    if save:
+        save_decisions(document, path, total=result["total"])
+    return document, result
+
+
+def _load_saved_decisions(document: Document, save_path: str,
+                          load: bool) -> dict:
+    """Load saved decisions, then re-apply citation exclusions.
+
+    ``_prepare`` applies citations before the decisions file is read, so
+    a restored "count this references section" would leave that
+    section's citations counted on the reload path but excluded on the
+    live path. Re-applying here keeps the two in step.
+    """
+    if not load:
+        return {"restored": 0, "skipped": 0, "mismatched": 0, "loaded": False}
+    stats = load_decisions(document, save_path)
+    apply_citation_exclusions(document)
+    return stats
+
+
+def _run_browser_session(*, path: str, mode: str, document: Document,
+                         result: dict, html_file: str,
+                         open_browser: bool, save: bool,
+                         load: bool) -> tuple[Document, dict]:
+    """Open the interactive preview and keep it in sync with this process.
+
+    Returns the document and result from the last change the user made,
+    or the values passed in if they made none.
+    """
+    from .output.html import build_html_preview
+    from .server import PreviewServer
+
+    latest: dict = {"document": document, "result": result}
+
+    def apply(payload: dict) -> dict:
+        doc, res = recompute_with_overrides(
+            path, mode, payload, save=save, load=load,
+        )
+        latest["document"] = doc
+        latest["result"] = res
+        return {
+            "ok": True,
+            "total": res["total"],
+            "stated_count": res.get("stated_count"),
+            "saved": save,
+            "save_path": default_save_path(path) if save else "",
+        }
+
+    try:
+        server = PreviewServer(apply)
+        server.start()
+    except OSError as e:
+        print(yellow(f"  Couldn't start the interactive preview server ({e})."))
+        print(grey("  Falling back to the colour-coded preview only; "
+                   "re-run with --review to answer prompts in the terminal."))
+        write_html_preview(document, result, output_path=html_file,
+                           open_browser=open_browser)
+        print(f"{bold('HTML preview written to:')} {cyan(html_file)}")
+        return document, result
+
+    try:
+        html_text = build_html_preview(document, result,
+                                       server_url=server.url)
+        with open(html_file, "w", encoding="utf-8") as f:
+            f.write(html_text)
+        server.set_html(html_text)
+        print(f"{bold('Interactive preview:')} {cyan(server.url)}")
+        print(grey("  Make your decisions in the browser. Every change is "
+                   "saved as you go."))
+        print(grey(f"  A copy without the live link is at {html_file}"))
+        print(grey("  Press Ctrl+C here, or click 'Done' in the page, "
+                   "to finish."))
+        if open_browser:
+            server.open_in_browser()
+        else:
+            print(grey("  (Browser opening skipped — open the link above "
+                       "yourself.)"))
+        server.wait()
+    finally:
+        server.stop()
+
+    return latest["document"], latest["result"]
 
 
 def _snapshot_sections(document: Document, result: dict) -> None:

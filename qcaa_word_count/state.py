@@ -40,7 +40,7 @@ from .model import (
 )
 from .tables import apply_table_answer
 
-SAVE_VERSION = 2
+SAVE_VERSION = 3
 
 
 def _hash_text(text: str) -> str:
@@ -116,6 +116,28 @@ def save_decisions(document: Document, docx_path: str,
         for c in document.citations if c.source == "manual"
     ]
 
+    # Individual word toggles from the browser. Tables restore their own
+    # spans from the table answer, so only explicit per-word overrides
+    # are stored here.
+    spans = {}
+    for block in document.blocks:
+        for span in block.spans:
+            rec = span.decision_record
+            if rec.source != "manual" or rec.rule_id != "I-USER-OVERRIDE":
+                continue
+            spans[f"{span.source.block_index}:{span.source.char_start}"] = (
+                rec.decision.value
+            )
+    for table in document.tables:
+        for cell in table.iter_cells():
+            for span in cell.spans:
+                rec = span.decision_record
+                if rec.source != "manual" or rec.rule_id != "I-USER-OVERRIDE":
+                    continue
+                spans[f"{span.source.block_index}:{span.source.char_start}"] = (
+                    rec.decision.value
+                )
+
     payload = {
         "version": SAVE_VERSION,
         "filename": document.filename,
@@ -125,6 +147,7 @@ def save_decisions(document: Document, docx_path: str,
         "tables": tables,
         "footnotes": footnotes,
         "citations_manual": citations_manual,
+        "spans": spans,
         "sections": getattr(document, "_sections_snapshot", []),
     }
 
@@ -144,7 +167,7 @@ def load_decisions(document: Document, load_path: str) -> dict:
         return stats
 
     version = payload.get("version")
-    if version not in (1, 2):
+    if version not in (1, 2, 3):
         return stats
 
     stats["loaded"] = True
@@ -164,7 +187,41 @@ def load_decisions(document: Document, load_path: str) -> dict:
             source="manual",
         ))
 
+    # Span-level overrides go last: restoring a block or table answer
+    # reclassifies spans, which would otherwise wipe them.
+    _load_spans(document, payload, stats)
+
     return stats
+
+
+def _load_spans(document: Document, payload: dict, stats: dict) -> None:
+    """Restore per-word toggles from the browser preview."""
+    saved = payload.get("spans") or {}
+    if not isinstance(saved, dict) or not saved:
+        return
+
+    by_id: dict[str, object] = {}
+    for block in document.blocks:
+        for span in block.spans:
+            by_id[f"{span.source.block_index}:{span.source.char_start}"] = span
+    for table in document.tables:
+        for cell in table.iter_cells():
+            for span in cell.spans:
+                by_id[f"{span.source.block_index}:{span.source.char_start}"] = span
+
+    for key, want in saved.items():
+        span = by_id.get(key)
+        if span is None or want not in ("count", "exclude"):
+            stats["skipped"] += 1
+            continue
+        span.decision_record = DecisionRecord(
+            decision=Decision.COUNT if want == "count" else Decision.EXCLUDE,
+            rule_id="I-USER-OVERRIDE",
+            confidence=1.0,
+            reason="Restored per-word toggle from the HTML preview",
+            source="manual",
+        )
+        stats["restored"] += 1
 
 
 def _apply_block_decision(block: Block, decision: Decision,

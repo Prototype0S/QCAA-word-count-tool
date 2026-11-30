@@ -96,10 +96,12 @@ Every word in the preview is colour-coded:
 
   {yellow('[1]')} {green('Include everything')}  — fastest, accepts every suggestion.
       Still excludes numbers, symbols, equations, citations.
-  {yellow('[2]')} {green('Review each decision')} — prompts for every ambiguous case.
-      Slower but most accurate. Recommended for your first real doc.
+  {yellow('[2]')} {green('Review each decision')} — you decide every ambiguous case.
+      Opens the preview in your browser; most accurate.
 
 Both modes generate an {cyan('HTML preview')} and open it in your browser.
+In {yellow('[2]')} the tool keeps running in the background so the page can
+save your decisions as you make them.
 
 {grey('─' * 66)}
 {bold('THE HTML PREVIEW')}
@@ -111,10 +113,14 @@ Both modes generate an {cyan('HTML preview')} and open it in your browser.
   • {bold('Select mode')} (press {yellow('S')}) lets you click multiple words
     then Count/Exclude them all at once
   • {bold('Ctrl+Z')} / {bold('Ctrl+Y')} to undo / redo any change
+  • {bold('Tables')} have Count whole / Exclude whole / Headers only buttons
+  • {bold('Sections')} (references, appendixes, title page), {bold('footnotes')}
+    and {bold('citations')} each have their own Count/Exclude buttons
   • {bold('Low-confidence panel')} lists every word the tool wasn't sure
     about (below 70%), with Jump buttons to scroll to them
   • {bold('Browse all words')} shows every word if you want to audit
   • {bold('Dark mode')}, {bold('Copy summary')}, {bold('Print / Save PDF')}
+  • {bold('Done')} finishes the session and returns to the terminal
 
 {grey('─' * 66)}
 {bold('SAVED DECISIONS')}

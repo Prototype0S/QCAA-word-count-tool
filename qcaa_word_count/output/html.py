@@ -12,8 +12,12 @@ import os
 import sys
 from pathlib import Path
 
-from ..helpers import heading_level_from_style
-from ..model import Block, BlockType, Decision, Document, Span, SpanType
+from ..helpers import (
+    classify_span, heading_level_from_style, tokenize,
+)
+from ..model import (
+    Block, BlockType, Decision, Document, Region, Span, SpanType,
+)
 from .ansi import interleaved_items
 from .stats import compute_statistics
 
@@ -93,32 +97,78 @@ def _span_html(span: Span) -> str:
     if dec == Decision.EXCLUDE:
         if rule == "I-CITATION":
             return f'<span class="citation span-toggle"{meta}>{text}</span>'
+        if rule.startswith("R-"):
+            # Words excluded because of their section (title page,
+            # references, appendix...). Still clickable, but kept out of
+            # the review lists so they don't drown the real decisions.
+            return (
+                f'<span class="region-ex span-toggle" data-region="1"'
+                f'{meta}>{text}</span>'
+            )
         return f'<span class="exclude span-toggle"{meta}>{text}</span>'
     if dec in (Decision.FLAG, Decision.UNDECIDED):
         return f'<span class="flag span-toggle"{meta}>{text}</span>'
     return text
 
 
+def _block_chip(block: Block) -> str:
+    """Count/Exclude buttons for a single-item decision (caption, text box,
+    appendix paragraph)."""
+    if block.region == Region.APPENDIX:
+        label = "Appendix"
+    elif block.block_type == BlockType.TEXT_BOX:
+        label = "Text box"
+    else:
+        label = "Caption"
+    state = ("counted" if block.region_record.decision == Decision.COUNT
+             else "excluded")
+    return (
+        f'<div class="block-chip">'
+        f'<span class="chip-label">{label}</span>'
+        f'<span class="chip-state" data-chip-state>{state}</span>'
+        f'<button type="button" class="chip-btn" '
+        f'data-block-choice="count">Count</button>'
+        f'<button type="button" class="chip-btn" '
+        f'data-block-choice="exclude">Exclude</button>'
+        f'</div>'
+    )
+
+
 def _block_html(block: Block) -> str:
     if block.block_type == BlockType.HEADING:
         level = heading_level_from_style(block.style_name) or 1
-        return f'<p class="heading h{min(level, 3)}">{html.escape(block.text.strip())}</p>'
-    if block.region_record.decision == Decision.EXCLUDE:
-        return f'<p class="region-ex">{html.escape(block.text.strip())}</p>'
+        return (f'<p class="heading h{min(level, 3)}">'
+                f'{html.escape(block.text.strip())}</p>')
+
     if not block.spans:
-        return f'<p>{html.escape(block.text.strip())}</p>'
-    parts = []
-    last = 0
-    text = block.text
-    for span in block.spans:
-        s, e = span.source.char_start, span.source.char_end
-        if s > last:
-            parts.append(html.escape(text[last:s]))
-        parts.append(_span_html(span))
-        last = e
-    if last < len(text):
-        parts.append(html.escape(text[last:]))
-    return f"<p>{''.join(parts)}</p>"
+        inner = html.escape(block.text.strip())
+    else:
+        parts = []
+        last = 0
+        text = block.text
+        for span in block.spans:
+            s, e = span.source.char_start, span.source.char_end
+            if s > last:
+                parts.append(html.escape(text[last:s]))
+            parts.append(_span_html(span))
+            last = e
+        if last < len(text):
+            parts.append(html.escape(text[last:]))
+        inner = "".join(parts)
+
+    chip = ""
+    if (block.is_visual or block.block_type == BlockType.TEXT_BOX
+            or block.region == Region.APPENDIX):
+        chip = _block_chip(block)
+
+    return (
+        f'<div class="block-row" data-block-index="{block.block_index}" '
+        f'data-block-decision="{block.region_record.decision.value}" '
+        f'data-region="{block.region.value}">'
+        f'{chip}'
+        f'<p class="block-text">{inner}</p>'
+        f'</div>'
+    )
 
 
 def _table_html(table) -> str:
@@ -142,7 +192,11 @@ def _table_html(table) -> str:
                 parts.append(html.escape(text[last:]))
             tag = "th" if r_idx == table.header_row_index else "td"
             cells.append(f"<{tag}>{''.join(parts)}</{tag}>")
-        rows.append("<tr>" + "".join(cells) + "</tr>")
+        header_attr = ' data-header="1"' if r_idx == table.header_row_index else ""
+        rows.append(
+            f'<tr data-row-index="{r_idx}"{header_attr}>'
+            + "".join(cells) + "</tr>"
+        )
     answer = table.answer.value if table.answer else "unresolved"
     answer_badge = {
         "count_all": "badge-good",
@@ -184,11 +238,23 @@ def _table_html(table) -> str:
         f'(Ctrl+click to toggle)</span>'
         f'</span>'
         f'<span class="badge {answer_badge}"> {answer_label}</span>'
+        f'<span class="table-choices">'
+        f'<button type="button" class="chip-btn" '
+        f'data-table-index="{table.table_index}" '
+        f'data-table-choice="count_all">Count whole</button>'
+        f'<button type="button" class="chip-btn" '
+        f'data-table-index="{table.table_index}" '
+        f'data-table-choice="exclude_all">Exclude whole</button>'
+        f'<button type="button" class="chip-btn" '
+        f'data-table-index="{table.table_index}" '
+        f'data-table-choice="headers_only">Headers only</button>'
+        f'</span>'
         f'</caption>'
     )
 
     return (
-        f'<table>'
+        f'<table data-table-index="{table.table_index}" '
+        f'data-header-row="{table.header_row_index}">'
         f'{caption}'
         f'{"".join(rows)}'
         f'</table>'
@@ -358,10 +424,166 @@ def _table_override_payload(document: Document) -> dict:
     return out
 
 # ---------------------------------------------------------------------------
+# Decision panels: sections, footnotes, citations
+#
+# These are the parts of the document that used to need a terminal prompt.
+# Each row is a Count/Exclude control; the page posts the whole state back
+# to the local server, which recomputes and saves.
+# ---------------------------------------------------------------------------
+
+_REGION_LABELS = {
+    Region.TITLE_PAGE: "Title page",
+    Region.CONTENTS: "Contents",
+    Region.ABSTRACT: "Abstract",
+    Region.REFERENCES: "References",
+    Region.APPENDIX: "Appendix",
+}
+
+
+def _sections_html(document: Document) -> str:
+    runs: list[dict] = []
+    prev_region = None
+    prev_decision = None
+    prev_index = None
+
+    for block in document.blocks:
+        if block.region not in _REGION_LABELS:
+            prev_region = None
+            continue
+        decision = block.region_record.decision.value
+        if (prev_region == block.region and prev_decision == decision
+                and prev_index is not None
+                and block.block_index == prev_index + 1):
+            run = runs[-1]
+            run["blocks"].append(block.block_index)
+            run["words"] += len(block.spans)
+        else:
+            runs.append({
+                "region": block.region,
+                "decision": decision,
+                "blocks": [block.block_index],
+                "words": len(block.spans),
+            })
+        prev_region = block.region
+        prev_decision = decision
+        prev_index = block.block_index
+
+    if not runs:
+        return ""
+
+    rows = []
+    for run in runs:
+        label = _REGION_LABELS[run["region"]]
+        state = "counted" if run["decision"] == "count" else "excluded"
+        blocks_attr = ",".join(str(i) for i in run["blocks"])
+        rows.append(
+            f'<li class="decision-row" data-region-blocks="{blocks_attr}" '
+            f'data-original-decision="{run["decision"]}">'
+            f'<span class="decision-name">{html.escape(label)}'
+            f'<span class="muted"> — {len(run["blocks"])} block(s), '
+            f'{run["words"]} word(s)</span></span>'
+            f'<span class="decision-state" data-state="{state}">{state}</span>'
+            f'<button type="button" class="chip-btn" '
+            f'data-region-choice="count">Count</button>'
+            f'<button type="button" class="chip-btn" '
+            f'data-region-choice="exclude">Exclude</button>'
+            f'</li>'
+        )
+
+    return (
+        '<div class="panel decision-panel" id="sections-panel">'
+        '<h2>Sections <span class="badge badge-info">count or exclude</span></h2>'
+        '<p class="panel-help">Title pages, contents, abstracts and reference '
+        'lists are excluded by default. Count one if your task requires it.'
+        '</p>'
+        f'<ul class="decision-list">{"".join(rows)}</ul>'
+        '</div>'
+    )
+
+
+def _footnote_words(fn) -> int:
+    counted = 0
+    for tok in tokenize(fn.text):
+        _, rec = classify_span(tok)
+        if rec.decision == Decision.COUNT:
+            counted += 1
+    return counted
+
+
+def _footnotes_html(document: Document) -> str:
+    if not document.footnotes:
+        return ""
+
+    rows = []
+    for fn in document.footnotes:
+        counted = _footnote_words(fn)
+        is_counted = fn.answer == "count"
+        state = "counted" if is_counted else "excluded"
+        suggestion = fn.suggestion
+        rows.append(
+            f'<li class="decision-row" data-footnote-id="{html.escape(fn.footnote_id)}" '
+            f'data-original-decision="{state}" data-words="{counted}">'
+            f'<span class="decision-name">Footnote {html.escape(fn.footnote_id)}'
+            f'<span class="muted"> — {fn.kind}, suggested {suggestion}, '
+            f'{counted} countable word(s)</span></span>'
+            f'<span class="decision-state" data-state="{state}">{state}</span>'
+            f'<button type="button" class="chip-btn" '
+            f'data-footnote-choice="count">Count</button>'
+            f'<button type="button" class="chip-btn" '
+            f'data-footnote-choice="exclude">Exclude</button>'
+            f'<span class="decision-quote">{html.escape(fn.text[:200])}</span>'
+            f'</li>'
+        )
+
+    return (
+        '<div class="panel decision-panel" id="footnotes-panel">'
+        '<h2>Footnotes and endnotes '
+        '<span class="badge badge-info">bibliographic or commentary</span></h2>'
+        '<p class="panel-help">A footnote counts unless it is purely a '
+        'bibliographic reference.</p>'
+        f'<ul class="decision-list">{"".join(rows)}</ul>'
+        '</div>'
+    )
+
+
+def _citations_html(document: Document) -> str:
+    if not document.citations:
+        return ""
+
+    rows = []
+    for citation in document.citations:
+        words = len(tokenize(citation.text))
+        source = "auto-detected" if citation.source == "auto" else "added manually"
+        rows.append(
+            f'<li class="decision-row" data-citation="{html.escape(citation.text)}" '
+            f'data-words="{words}">'
+            f'<span class="decision-name">{html.escape(citation.text)}'
+            f'<span class="muted"> — {words} word(s), {source}, '
+            f'excluded</span></span>'
+            f'<span class="decision-state" data-state="excluded">excluded</span>'
+            f'<button type="button" class="chip-btn" '
+            f'data-citation-choice="count">This counts</button>'
+            f'</li>'
+        )
+
+    return (
+        '<div class="panel decision-panel" id="citations-panel">'
+        '<h2>In-text citations '
+        '<span class="badge badge-info">APA 7</span></h2>'
+        '<p class="panel-help">Citations do not count. If the detector caught '
+        'something that is not a citation (a figure label, a year in prose), '
+        'click "This counts".</p>'
+        f'<ul class="decision-list">{"".join(rows)}</ul>'
+        '</div>'
+    )
+
+
+# ---------------------------------------------------------------------------
 # Top-level builders
 # ---------------------------------------------------------------------------
 
-def build_html_preview(document: Document, result: dict) -> str:
+def build_html_preview(document: Document, result: dict,
+                       server_url: str | None = None) -> str:
     body = []
     for kind, obj in interleaved_items(document):
         if kind == "block":
@@ -465,17 +687,6 @@ def build_html_preview(document: Document, result: dict) -> str:
             + "".join(rows) + "</table></div>"
         )
 
-    cit = result.get("citations", {})
-    if cit.get("auto") or cit.get("manual"):
-        additional += (
-            f"<div class='panel'><h2>Citations "
-            f"<span class='badge badge-info'>APA 7 auto-detected</span></h2>"
-            f"<p>Auto-detected: <strong>{cit.get('auto', 0)}</strong> "
-            f"({cit.get('auto_words', 0)} words)<br>"
-            f"Manually added: <strong>{cit.get('manual', 0)}</strong> "
-            f"({cit.get('manual_words', 0)} words)</p></div>"
-        )
-
     summary_text = _build_summary_text(document, result)
     summary_json = json.dumps(summary_text).replace("</", "<\\/")
 
@@ -487,6 +698,10 @@ def build_html_preview(document: Document, result: dict) -> str:
         "statistics_html": statistics_html,
         "body_html": body_html,
         "additional_panels": additional,
+        "sections_html": _sections_html(document),
+        "footnotes_html": _footnotes_html(document),
+        "citations_html": _citations_html(document),
+        "server_url": json.dumps(server_url or ""),
         "summary_json": summary_json,
         "original_total": str(result["total"]),
         "reading_minutes": str(reading_minutes),
@@ -497,8 +712,9 @@ def build_html_preview(document: Document, result: dict) -> str:
 
 def write_html_preview(document: Document, result: dict,
                        output_path: str | None = None,
-                       open_browser: bool = True) -> str:
-    html_text = build_html_preview(document, result)
+                       open_browser: bool = True,
+                       server_url: str | None = None) -> str:
+    html_text = build_html_preview(document, result, server_url=server_url)
     if output_path is None:
         base = os.path.splitext(document.filename or "preview")[0]
         output_path = f"{base}_qcaa_preview.html"

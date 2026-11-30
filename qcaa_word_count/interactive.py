@@ -526,10 +526,89 @@ def resolve_citations(document: Document, auto_accept: bool = False) -> None:
 # Top-level
 # ---------------------------------------------------------------------------
 
-def resolve_all(document: Document, auto_accept: bool = False) -> None:
+def resolve_all(document: Document, auto_accept: bool = False,
+                suggestions_only: bool = False) -> None:
+    if suggestions_only:
+        apply_suggestions(document)
+        return
     auto_accept = resolve_appendixes(document, auto_accept)
     auto_accept = resolve_text_boxes(document, auto_accept)
     auto_accept = resolve_tables(document, auto_accept)
     auto_accept = resolve_captions(document, auto_accept)
     auto_accept = resolve_footnotes(document, auto_accept)
     resolve_citations(document, auto_accept=auto_accept)
+
+
+# ---------------------------------------------------------------------------
+# Browser-first mode: apply the tool's suggestions without prompting
+# ---------------------------------------------------------------------------
+
+def apply_suggestions(document: Document) -> None:
+    """Apply the suggested answer for every ambiguous decision.
+
+    Used when decisions are made in the HTML preview instead of the
+    terminal: the document still needs a complete, countable set of
+    decisions before it is rendered, and every suggestion must stay
+    overridable (source="auto", never saved as a user choice).
+
+    The defaults mirror the interactive prompts exactly, so a browser
+    review starts from the same state as pressing Enter at each prompt.
+    """
+    for block in document.blocks:
+        # Restored user decisions always win over a suggestion.
+        if block.region_record.source == "manual":
+            continue
+        # Appendixes: interactive default is "exclude".
+        if (block.region == Region.APPENDIX
+                and block.region_record.decision == Decision.FLAG):
+            block.region_record = DecisionRecord(
+                decision=Decision.EXCLUDE,
+                rule_id="R-APPENDIX",
+                confidence=0.6,
+                reason="Suggested: appendixes are excluded unless "
+                       "supplementary content counts",
+                source="auto",
+            )
+        # Text boxes: interactive default is "count".
+        elif block.region_record.rule_id == "R-TEXTBOX":
+            block.region_record = DecisionRecord(
+                decision=Decision.COUNT,
+                rule_id="R-TEXTBOX",
+                confidence=0.5,
+                reason="Suggested: text box treated as prose",
+                source="auto",
+            )
+        elif block.is_visual:
+            block.region_record = DecisionRecord(
+                decision=Decision.COUNT,
+                rule_id="R-CAPTION",
+                confidence=0.6,
+                reason="Suggested: caption counted (QCAA usually excludes "
+                       "visual elements)",
+                source="auto",
+            )
+
+    for table in document.tables:
+        if table.answer is not None:
+            continue
+        choice = suggest_table_answer(table)
+        table.answer = choice
+        apply_table_answer(table, choice, reason="Suggested by the tool")
+
+    for fn in document.footnotes:
+        if fn.answer is not None:
+            continue
+        if fn.suggestion == "bibliographic":
+            fn.answer = "exclude"
+            reason = "Suggested: bibliographic footnote"
+        else:
+            fn.answer = "count"
+            reason = "Suggested: footnote contains commentary"
+        fn.answer_record = DecisionRecord(
+            decision=(Decision.EXCLUDE if fn.answer == "exclude"
+                      else Decision.COUNT),
+            rule_id="F-SUGGESTED",
+            confidence=fn.suggestion_confidence,
+            reason=reason,
+            source="auto",
+        )

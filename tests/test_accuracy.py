@@ -220,5 +220,61 @@ class TestTokeniser(unittest.TestCase):
                          ["Hello,", "world", "(Smith,", "2020)."])
 
 
+class TestRunConcatenation(unittest.TestCase):
+    """Word splits words across runs; we must not invent spaces."""
+
+    def _text(self, para):
+        from qcaa_word_count.helpers import _extract_text_from_element
+
+        return _extract_text_from_element(para._element)[0]
+
+    def test_word_split_across_runs_stays_one_word(self):
+        import docx
+
+        doc = docx.Document()
+        para = doc.add_paragraph()
+        first = para.add_run("G")
+        first.bold = True
+        para.add_run("rade 10 students")
+        self.assertEqual(self._text(para), "Grade 10 students")
+
+    def test_suffix_split_across_runs_stays_one_word(self):
+        import docx
+
+        doc = docx.Document()
+        para = doc.add_paragraph()
+        para.add_run("The tool was design")
+        run = para.add_run("ed for students.")
+        run.italic = True
+        self.assertEqual(self._text(para), "The tool was designed for students.")
+        from qcaa_word_count.helpers import make_spans_for_text
+
+        tokens = [s.text for s in make_spans_for_text(self._text(para), 0)]
+        self.assertNotIn("ed", tokens)
+
+    def test_existing_spaces_survive(self):
+        import docx
+
+        doc = docx.Document()
+        para = doc.add_paragraph()
+        para.add_run("Hello ")
+        para.add_run("world")
+        self.assertEqual(self._text(para), "Hello world")
+
+    def test_dropped_math_object_keeps_words_apart(self):
+        import docx
+
+        doc = docx.Document()
+        para = doc.add_paragraph()
+        para.add_run("radius")
+        # An inline math object, as Word would create for "r".
+        omath = para._element.makeelement(
+            "{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath", {}
+        )
+        para._element.append(omath)
+        para.add_run("squared")
+        self.assertEqual(self._text(para), "radius squared")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -28,11 +28,10 @@ I've made sure to try to make it super user friendly, using rich text to add col
   they're bibliography-only
 - Detects text inserted via Word's built-in Citation tool (or
   EndNote/Zotero), **and** typed-out citations like `(Smith, 2020)` or
-  `Smith (2020)` — asking you to confirm each unique one it finds
+  `Smith (2020)` — listing each unique one so you can undo a false positive
 - Finds headings that look like Contents/Abstract/Bibliography/
   References/Appendix and excludes everything under them
-- Asks you, table by table, whether it's raw/processed data only (type `?`
-  at that prompt for a fuller explanation of the distinction)
+- Lets you decide, table by table, whether it's raw/processed data only
 - Breaks the final count down heading by heading, so you can see which
   sections are eating the most words
 - Correctly handles merged table cells (a common source of accidental
@@ -72,13 +71,24 @@ python qcaa_word_count.py "path/to/your/file.docx"
 Or run it with no argument and it will either open a file picker (if a
 graphical environment is available, best on Thonny and VsCode) or ask you to paste a path.
 
-The script will then interactively ask you about:
-- any typed-out citations it finds (confirm/reject each unique one)
-- any tables (whether each one is raw/processed data only)
-- footnotes/endnotes (whether they're all bibliography-only)
+The script then opens a colour-coded preview of your document in your
+browser. **Every decision is made there**, not in the terminal: pick a word
+or press one of the Count / Exclude buttons and the tool recalculates and
+saves your choices immediately.
 
-...and finish with a full report: the estimated word count, a breakdown of
-what was excluded and why, and a per-heading breakdown of the final count.
+- tables — count the whole table, exclude it, or count the header row only
+- captions, text boxes and appendixes — count or exclude each one
+- footnotes/endnotes — bibliographic or commentary
+- citations — any the detector flagged that should actually count
+- sections — references, contents, abstract, title page
+- individual words — Ctrl+click any coloured word
+
+When you are finished, press **Done** in the page (or Ctrl+C in the
+terminal). The terminal then prints the report: the estimated word count, a
+breakdown of what was excluded and why, and a per-heading breakdown of the
+final count.
+
+Prefer answering prompts in the terminal instead? Add `--no-serve`.
 
 ## Example results
 <img width="1207" height="640" alt="image" src="https://github.com/user-attachments/assets/744134f9-e625-4f7f-a836-7414ad16b647" />

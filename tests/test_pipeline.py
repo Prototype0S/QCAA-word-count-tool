@@ -323,6 +323,160 @@ class TestUserOverrides(unittest.TestCase):
             self.assertIsNone(_load_overrides("does-not-exist.json"))
 
 
+class TestBrowserDecisions(unittest.TestCase):
+    """Decisions made in the HTML preview rather than the terminal."""
+
+    def _document(self, path):
+        from qcaa_word_count.interactive import resolve_all
+        from qcaa_word_count.pipeline import _prepare
+
+        document = _prepare(path)
+        resolve_all(document, suggestions_only=True)
+        return document
+
+    def test_suggestions_leave_no_prompt_unanswered(self):
+        from qcaa_word_count.count import count_words
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            doc.add_paragraph("The quick brown fox jumps over the lazy dog.")
+            table = doc.add_table(rows=2, cols=2)
+            table.cell(0, 0).text = "Design"
+            table.cell(0, 1).text = "Advantage"
+            table.cell(1, 0).text = "Flying wing"
+            table.cell(1, 1).text = "Low drag"
+            doc.save(path)
+
+            document = self._document(path)
+            self.assertIsNotNone(document.tables[0].answer)
+            self.assertGreater(count_words(document)["total"], 0)
+
+    def test_table_headers_only_override(self):
+        from qcaa_word_count.count import count_words
+        from qcaa_word_count.pipeline import _apply_user_overrides
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            table = doc.add_table(rows=2, cols=2)
+            table.cell(0, 0).text = "Design"
+            table.cell(0, 1).text = "Advantage"
+            table.cell(1, 0).text = "Flying wing"
+            table.cell(1, 1).text = "Low drag"
+            doc.save(path)
+
+            document = self._document(path)
+            _apply_user_overrides(document, {"tables": {"0": "headers_only"}})
+            result = count_words(document)
+            # heading (1) + header row (2); the data row does not count
+            self.assertEqual(result["total"], 3)
+            self.assertEqual(document.tables[0].answer.value, "headers_only")
+
+    def test_counted_citation_is_restored(self):
+        from qcaa_word_count.count import count_words
+        from qcaa_word_count.pipeline import _apply_user_overrides
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            _make_docx(["Some prose (Smith, 2020)."], path)
+            document = self._document(path)
+            before = count_words(document)["total"]
+
+            _apply_user_overrides(
+                document, {"citations_counted": ["(Smith, 2020)"]},
+            )
+            # "(Smith," counts again; "2020)." is still a number.
+            self.assertEqual(count_words(document)["total"], before + 1)
+
+    def test_block_override_counts_an_excluded_section(self):
+        from qcaa_word_count.count import count_words
+        from qcaa_word_count.model import Region
+        from qcaa_word_count.pipeline import _apply_user_overrides
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            _make_docx(["Body text here."], path)
+            document = self._document(path)
+            before = count_words(document)["total"]
+
+            target = None
+            for block in document.blocks:
+                block.region = Region.REFERENCES
+                from qcaa_word_count.regions import apply_regional_decisions
+                apply_regional_decisions(document)
+                if block.region_record.decision.value == "exclude":
+                    target = block.block_index
+                    break
+
+            self.assertIsNotNone(target)
+            excluded = count_words(document)["total"]
+            self.assertLess(excluded, before)
+            _apply_user_overrides(document, {"blocks": {str(target): "count"}})
+            self.assertGreater(count_words(document)["total"], excluded)
+
+    def test_footnote_override(self):
+        from qcaa_word_count.count import count_words
+        from qcaa_word_count.model import Footnote
+        from qcaa_word_count.pipeline import _apply_user_overrides
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            _make_docx(["Body text."], path)
+            document = self._document(path)
+            document.footnotes.append(Footnote(
+                footnote_id="1", text="A commentary note.", kind="footnote",
+                suggestion="commentary",
+            ))
+            before = count_words(document)["total"]
+            _apply_user_overrides(document, {"footnotes": {"1": "count"}})
+            self.assertEqual(count_words(document)["total"], before + 3)
+
+    def test_span_override_survives_save_and_load(self):
+        from qcaa_word_count.count import count_words
+        from qcaa_word_count.pipeline import _apply_user_overrides
+        from qcaa_word_count.state import load_decisions, save_decisions
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            _make_docx(["One two three four."], path)
+            document = self._document(path)
+            target = None
+            for block in document.blocks:
+                for span in block.spans:
+                    if span.text.startswith("four"):
+                        target = f"{span.source.block_index}:{span.source.char_start}"
+            self.assertIsNotNone(target)
+
+            _apply_user_overrides(document, {"spans": {target: "exclude"}})
+            total = count_words(document)["total"]
+            save_path = os.path.join(tmp, "decisions.json")
+            save_decisions(document, path, save_path=save_path, total=total)
+
+            reloaded = self._document(path)
+            load_decisions(reloaded, save_path)
+            self.assertEqual(count_words(reloaded)["total"], total)
+
+    def test_audit_export_does_not_replace_saved_decisions(self):
+        from qcaa_word_count.pipeline import run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            _make_docx(["One two three."], path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                run(path, mode="include-all", open_browser=False, save=True,
+                    export_format="json", serve=False)
+            decisions = os.path.join(tmp, "t_qcaa_decisions.json")
+            audit = os.path.join(tmp, "t_qcaa_audit.json")
+            self.assertTrue(os.path.isfile(audit))
+            with open(decisions, encoding="utf-8") as f:
+                self.assertIn("version", json.load(f))
+            with open(audit, encoding="utf-8") as f:
+                self.assertNotIn("version", json.load(f))
+
+
 class TestCliFlags(unittest.TestCase):
     def test_html_preview_opens_by_default(self):
         from qcaa_word_count.cli import _build_parser

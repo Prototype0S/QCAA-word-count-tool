@@ -196,20 +196,20 @@ add `--no-save`.
 python qcaa_word_count.py "your-file.docx" --preview-only
 ```
 
-**What it does**: runs the whole pipeline, auto-accepts every suggestion
-(like `--summary`), generates the HTML preview, and opens it in the
-browser. No terminal report, no prompts.
+**What it does**: runs the whole pipeline with the tool's suggestions
+applied, generates the HTML preview, opens it in the browser and keeps the
+tool running so you can make decisions there. No terminal report and no
+prompts.
 
 **When to use it**:
 - You want to see what the tool *would* do before committing to specific
   decisions.
-- You're showing the tool to someone else and don't want to click
-  through prompts.
-- You want to look at the colour-coded document and decide if any
-  decisions are wrong, *then* run `--review` to fix them.
+- You're showing the tool to someone else and don't want a wall of prompts.
+- You want to look at the colour-coded document and fix the decisions that
+  are wrong, all in one pass.
 
-**The workflow**: `--preview-only` → look at HTML → spot a wrong decision →
-run `--review` → fix it → run again to confirm.
+**The workflow**: `--preview-only` → review in the browser → press Done → the
+terminal prints the final report.
 
 ### `--check` — compare against the last run
 
@@ -257,11 +257,30 @@ second run is usually fast.
 python qcaa_word_count.py "your-file.docx" --review
 ```
 
-**What it does**: skips the startup menu and goes straight to interactive
-review. Same as picking `[2]` from the menu.
+**What it does**: skips the startup menu, generates the colour-coded
+preview, opens it in your browser and keeps the tool running so the page can
+save decisions as you make them. Same as picking `[2]` from the menu.
 
 **When to use it**: when you're scripting or writing a `.bat` and want
 to force interactive mode without showing the menu.
+
+**Finishing**: press **Done** in the page, or Ctrl+C in the terminal. The
+terminal then prints the final report using whatever you decided.
+
+### `--serve` / `--no-serve` — where decisions are made
+
+```
+python qcaa_word_count.py "your-file.docx" --no-serve
+```
+
+`--serve` is the default: the preview is served from `127.0.0.1` (a local,
+temporary address — nothing is exposed to your network) so clicking a
+Count/Exclude button saves straight to your decisions file and updates the
+live count.
+
+`--no-serve` goes back to answering prompts in the terminal and writing the
+HTML preview as a plain file. Use it if the interactive session can't start
+(unusual network policies), or if you prefer the keyboard.
 
 ### `--include-all` — accept everything, but still show the report
 
@@ -323,10 +342,14 @@ this when:
 python qcaa_word_count.py "your-file.docx" --report json
 ```
 
-**What it does**: in addition to everything else, writes a `<filename>_qcaa_decisions.json`
-file containing a complete record of every span, its decision, the rule
-that was applied, and the reason. This is the "here's exactly what I
-did and why" audit trail.
+**What it does**: in addition to everything else, writes a
+`<filename>_qcaa_audit.json` file containing a complete record of every span,
+its decision, the rule that was applied, and the reason. This is the
+"here's exactly what I did and why" audit trail.
+
+It is deliberately a *different* file from `<filename>_qcaa_decisions.json`,
+so exporting an audit log can never overwrite the decisions the tool
+restores on the next run.
 
 **When to use it**:
 - You want to justify the count to a teacher or marker.
@@ -494,8 +517,8 @@ you're just counting, you don't need them).
 
 - **`--summary` doesn't save the HTML preview.** If you want the
   colour-coded document, use `--preview-only` or the default mode.
-- **`--preview-only` doesn't prompt you.** If you want to override a
-  decision, use `--review` after looking at the preview.
+- **`--preview-only` doesn't print a report in the terminal.** The report is
+  printed by the normal modes after you finish the browser session.
 - **`--check` needs a previous run.** The first `--check` on a new file
   prints nothing because there's nothing to compare against.
 - **`--reset` deletes the saved decisions.** If you have a good set of
@@ -573,9 +596,10 @@ Deletes the saved decisions and re-runs from scratch.
 |---|---|
 | Run interactively (from terminal) | `python qcaa_word_count.py "file.docx" --review` |
 | Just the count, one line | `python qcaa_word_count.py "file.docx" --summary` |
-| Preview without committing | `python qcaa_word_count.py "file.docx" --preview-only` |
+| Preview and decide in the browser | `python qcaa_word_count.py "file.docx" --preview-only` |
 | Compare with last run | `python qcaa_word_count.py "file.docx" --check` |
 | Full report, no prompts | `python qcaa_word_count.py "file.docx" --include-all` |
+| Answer prompts in the terminal | `python qcaa_word_count.py "file.docx" --review --no-serve` |
 | Export full audit log | `python qcaa_word_count.py "file.docx" --report json` |
 | Start over, forget decisions | `python qcaa_word_count.py "file.docx" --reset` |
 | See all flags | `python qcaa_word_count.py --help` |

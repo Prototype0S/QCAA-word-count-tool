@@ -13,9 +13,10 @@ Parses a Word document, applies QCAA rules to exclude the things that
 don't count (title page, references, numbers, symbols, equations,
 citations, visual elements), and reports the resulting word count.
 
-Interactive review is built in: tables, captions, footnotes, text boxes
-and appendixes are all prompted for. The user can accept every
-suggestion with --default for batch use, or override each one.
+Interactive review is built in: the colour-coded preview opens in your
+browser and every ambiguous case — tables, captions, footnotes, text boxes,
+appendixes, citations — is decided there with Count/Exclude buttons. The
+tool keeps a local session open so each click is saved immediately.
 
 The tool produces two previews of the same result:
   - an ANSI colour preview in the terminal (fast, glanceable)

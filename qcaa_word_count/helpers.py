@@ -37,23 +37,26 @@ def _is_inside_text_box(node) -> bool:
     return False
 
 
-def _needs_space(prev_chunk: str, next_chunk: str) -> bool:
-    if not prev_chunk or not next_chunk:
-        return False
-    last = prev_chunk[-1]
-    first = next_chunk[0]
-    if last.isspace() or first.isspace():
-        return False
-    return last.isalnum() and first.isalnum()
-
-
 def _extract_text_from_element(
     element, *, skip_text_boxes: bool = True,
 ) -> tuple[str, int]:
+    """Join the ``w:t`` chunks of an element the way Word renders them.
+
+    Adjacent runs are concatenated with **no** inserted space. Word splits
+    a single word across runs constantly (partial bolding, spell-check,
+    tracked changes), so "Grade" can live in ``w:t`` chunks "G" and
+    "rade". Inviting a space between abutting chunks split such words into
+    two words. Real spaces are always present in the run text itself.
+
+    A space is only invented where a *dropped* element (a math object or a
+    drawing) sat between two chunks, since those occupy visual space and
+    are intentionally not emitted as text.
+    """
     from docx.oxml.ns import qn
     parts: list[str] = []
     math_count = 0
     seen_math_roots: set[int] = set()
+    dropped_element = False
 
     for node in element.iter():
         tag = node.tag
@@ -66,18 +69,27 @@ def _extract_text_from_element(
             if node_id not in seen_math_roots:
                 seen_math_roots.add(node_id)
                 math_count += 1
+            dropped_element = True
             continue
         if _is_inside_math(node):
             continue
         if tag == qn("w:t"):
             text = node.text or ""
-            if parts and text and _needs_space(parts[-1], text):
-                parts.append(" ")
+            if text:
+                if (dropped_element and parts
+                        and not parts[-1][-1:].isspace()
+                        and not text[:1].isspace()):
+                    parts.append(" ")
+                dropped_element = False
             parts.append(text)
         elif tag == qn("w:tab"):
             parts.append("\t")
+            dropped_element = False
         elif tag in (qn("w:br"), qn("w:cr")):
             parts.append("\n")
+            dropped_element = False
+        elif tag == qn("w:drawing"):
+            dropped_element = True
 
     return "".join(parts), math_count
 

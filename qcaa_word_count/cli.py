@@ -55,7 +55,9 @@ def _banner() -> None:
     print(f"      and appendixes are all counted.")
     print()
     print(f"  {yellow('[2]')} {green('Review each decision')}  {dim('(most accurate)')}")
-    print(f"      Prompted for every ambiguous case. Slower, most accurate.")
+    print(f"      Opens the colour-coded preview in your browser. Decide")
+    print(f"      tables, captions, footnotes, citations and sections there;")
+    print(f"      every change is saved as you click.")
     print()
     print(f"  {yellow('[3]')} What are the QCAA rules?")
     print(f"  {yellow('[4]')} {dim('Re-run the tutorial')}")
@@ -158,6 +160,12 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="Open the HTML preview in your browser (default)")
     parser.add_argument("--no-open", dest="open_browser", action="store_false",
                         help="Write the HTML preview but don't open it")
+    parser.add_argument("--serve", dest="serve", action="store_true",
+                        default=True,
+                        help="Make decisions in the browser and save them "
+                             "live (default)")
+    parser.add_argument("--no-serve", dest="serve", action="store_false",
+                        help="Answer the prompts in the terminal instead")
     parser.add_argument("--html-path", help="Path for the HTML preview")
     parser.add_argument("--report", choices=["json", "csv"],
                         help="Export a full decision log")
@@ -192,13 +200,16 @@ def _load_overrides(path: str) -> dict | None:
 
     spans = payload.get("spans") or {}
     tables = payload.get("tables") or {}
-    applied = len(spans) + len(tables)
+    blocks = payload.get("blocks") or {}
+    footnotes = payload.get("footnotes") or {}
+    citations = payload.get("citations_counted") or []
+    applied = len(spans) + len(tables) + len(blocks) + len(footnotes) + len(citations)
     if applied:
         print(grey(f"  Applying {applied} override(s) from {path}"))
     elif payload.get("overrides"):
         print(grey(f"  Applying overrides from {path}"))
     else:
-        print(yellow(f"  No span or table overrides found in {path}."))
+        print(yellow(f"  No decisions found in {path}."))
     return payload
 
 
@@ -264,4 +275,5 @@ def main(argv: list[str] | None = None) -> int:
         export_path=args.report_path,
         html_path=args.html_path,
         overrides=overrides,
+        serve=args.serve,
     )

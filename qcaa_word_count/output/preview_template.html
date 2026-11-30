@@ -494,6 +494,48 @@ summary { cursor:pointer; color:var(--cyan); font-weight:500; }
 }
 .browse-all-panel > summary:hover { color: var(--cyan); }
 
+/* ---- Decision panels (sections, footnotes, citations, chips) ---- */
+.panel-help { color: var(--grey); font-size: .88rem; margin: 0 0 .75rem 0; }
+.decision-list { list-style: none; margin: 0; padding: 0; }
+.decision-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
+  padding: .5rem .25rem; border-bottom: 1px solid var(--border);
+}
+.decision-row:last-child { border-bottom: none; }
+.decision-name { font-weight: 600; }
+.muted { color: var(--grey); font-weight: 400; font-size: .85rem; }
+.decision-state {
+  font-size: .72rem; padding: .1rem .45rem; border-radius: 3px;
+  font-weight: 600; text-transform: uppercase; letter-spacing: .02em;
+  background: var(--yellow-bg); color: var(--yellow);
+}
+.decision-state[data-state="counted"] { background: var(--green-bg); color: var(--green); }
+.decision-state[data-state="excluded"] { background: var(--red-bg); color: var(--red); }
+.decision-quote {
+  flex-basis: 100%; color: var(--grey); font-size: .8rem;
+  font-style: italic; overflow-wrap: anywhere;
+}
+.chip-btn {
+  font: inherit; font-size: .75rem; padding: .15rem .5rem;
+  border-radius: 4px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text); cursor: pointer;
+}
+.chip-btn:hover { border-color: var(--cyan); color: var(--cyan); }
+.chip-btn.active { border-color: var(--cyan); background: var(--cyan-bg); color: var(--cyan); }
+.block-chip {
+  display: flex; align-items: center; gap: .4rem;
+  margin: .35rem 0 .1rem 0; font-size: .78rem;
+}
+.chip-label { font-weight: 600; color: var(--cyan); }
+.chip-state { color: var(--grey); }
+.table-choices { display: inline-flex; gap: .35rem; margin-left: .6rem; }
+.sync-status { align-self: center; font-size: .8rem; color: var(--grey); }
+.sync-status.saved { color: var(--green); }
+.sync-status.error { color: var(--red); }
+body.offline .decision-panel,
+body.offline .block-chip,
+body.offline .table-choices { display: none; }
+
 .kbd {
   display: inline-block;
   font-family: "SF Mono", Consolas, monospace;
@@ -522,6 +564,8 @@ summary { cursor:pointer; color:var(--cyan); font-weight:500; }
   <button id="reset-btn" type="button" title="Undo all your toggles">↺ Reset toggles</button>
   <button id="save-overrides-btn" type="button" title="Download a JSON file of your changes">💾 Save overrides</button>
   <button type="button" onclick="window.print()">🖨️ Print / Save PDF</button>
+  <button id="done-btn" type="button" title="Finish and return to the terminal">✓ Done</button>
+  <span id="sync-status" class="sync-status"></span>
   <span id="override-status" style="align-self:center; font-size:.85rem; color:var(--grey);"></span>
 </div>
 
@@ -536,6 +580,10 @@ summary { cursor:pointer; color:var(--cyan); font-weight:500; }
   <strong>Select mode</strong> (<span class="kbd">S</span>) lets you click multiple words
   then Count or Exclude them all at once. <strong><span class="kbd">Shift</span>+click</strong>
   selects everything between the last two clicks.
+  <br>
+  <strong>Sections, footnotes, citations and tables</strong> have their own
+  Count / Exclude buttons. Every change is saved to your decisions file as you
+  make it; press <strong>Done</strong> when you are finished.
 </div>
 
 <div class="legend">
@@ -548,6 +596,10 @@ summary { cursor:pointer; color:var(--cyan); font-weight:500; }
 </div>
 
 {{banner_html}}
+
+{{sections_html}}
+{{footnotes_html}}
+{{citations_html}}
 
 <div class="panel">
   <h2><span class="badge badge-good">FINAL WORD COUNT</span></h2>
@@ -673,6 +725,10 @@ summary { cursor:pointer; color:var(--cyan); font-weight:500; }
 const SUMMARY_JSON = {{summary_json}};
 const ORIGINAL_TOTAL = {{original_total}};
 const TABLE_ANSWERS = {{table_answers}};
+// "" when the page was opened from disk (file://). Set to the local
+// server URL when the tool is running an interactive session, in which
+// case every decision is posted back and saved as it is made.
+const SERVER_URL = {{server_url}};
 
 (function () {
   // ==========================================================
@@ -738,6 +794,15 @@ const TABLE_ANSWERS = {{table_answers}};
       return rule === 'I-CITATION' ? 'citation' : 'exclude';
     }
     return 'flag';
+  }
+
+  // Restore the class the tool originally gave a word. Words excluded by
+  // an excluded section keep their grey styling.
+  function restoreClass(el) {
+    if (el.hasAttribute('data-region')) {
+      return el.getAttribute('data-decision') === 'count' ? 'count' : 'region-ex';
+    }
+    return originalClass(el);
   }
 
   // ==========================================================
@@ -877,13 +942,17 @@ const TABLE_ANSWERS = {{table_answers}};
   // ==========================================================
   const _spanCount = document.querySelectorAll('span.span-toggle[data-span-id]').length;
   const _fingerprint = ORIGINAL_TOTAL + '-' + _spanCount;
-  const STORAGE_KEY = 'qcaa-overrides-v2-' + location.pathname + '-' + _fingerprint;
+  const STORAGE_KEY = 'qcaa-overrides-v3-' + location.pathname + '-' + _fingerprint;
 
-  try { localStorage.removeItem('qcaa-overrides-' + location.pathname); }
+  try { localStorage.removeItem('qcaa-overrides-v2-' + location.pathname + '-' + _fingerprint); }
   catch (e) { /* ignore */ }
 
-  const overrides = new Map();       // spanId -> 'count'|'exclude'
-  const tableOverrides = new Map();  // tableIndex -> 'count_all'|'exclude_all'
+  const overrides = new Map();        // spanId -> 'count'|'exclude'
+  const tableOverrides = new Map();   // tableIndex -> 'count_all'|'exclude_all'|'headers_only'
+  const blockOverrides = new Map();   // blockIndex -> 'count'|'exclude'
+  const footnoteOverrides = new Map();// footnoteId -> 'count'|'exclude'
+  const citationsCounted = new Set(); // citation text the user says counts
+  let serverTotal = null;             // authoritative total from the tool
   let loadedFromPrevious = 0;
 
   // History stacks for undo / redo.
@@ -906,6 +975,15 @@ const TABLE_ANSWERS = {{table_answers}};
           tableOverrides.set(k, v);
         }
       }
+      if (parsed.blocks) {
+        for (const [k, v] of Object.entries(parsed.blocks)) blockOverrides.set(k, v);
+      }
+      if (parsed.footnotes) {
+        for (const [k, v] of Object.entries(parsed.footnotes)) footnoteOverrides.set(k, v);
+      }
+      if (Array.isArray(parsed.citations_counted)) {
+        for (const t of parsed.citations_counted) citationsCounted.add(t);
+      }
       for (const id of overrides.keys()) {
         if (spanById(id)) loadedFromPrevious += 1;
       }
@@ -925,24 +1003,59 @@ const TABLE_ANSWERS = {{table_answers}};
     return tableEl.querySelectorAll('span.span-toggle[data-span-id]');
   }
 
+  function tableElement(tableIndex) {
+    return document.querySelector(`table[data-table-index="${tableIndex}"]`);
+  }
+
+  const TABLE_BADGE_LABEL = {
+    count_all: 'counted whole',
+    exclude_all: 'excluded whole',
+    headers_only: 'headers only',
+    unresolved: 'unresolved',
+  };
+  const TABLE_BADGE_CLASS = {
+    count_all: 'badge-good',
+    exclude_all: 'badge-bad',
+    headers_only: 'badge-warn',
+    unresolved: 'badge-warn',
+  };
+
+  function setTableBadge(tableIndex, choice) {
+    const el = tableElement(tableIndex);
+    if (!el) return;
+    const badge = el.querySelector('caption .badge');
+    if (badge) {
+      badge.textContent = ' ' + (TABLE_BADGE_LABEL[choice] || choice);
+      badge.className = 'badge ' + (TABLE_BADGE_CLASS[choice] || 'badge-warn');
+    }
+    const toggle = el.querySelector('caption [data-table-toggle]');
+    if (toggle) {
+      toggle.classList.remove('count', 'exclude');
+      toggle.classList.add(choice === 'exclude_all' ? 'exclude' : 'count');
+    }
+  }
+
+  function classForTableSpan(el, choice) {
+    if (choice === 'exclude_all') return 'exclude';
+    if (choice === 'headers_only') {
+      const tr = el.closest('tr');
+      const isHeader = tr && tr.getAttribute('data-header') === '1';
+      if (!isHeader) return 'exclude';
+    }
+    return restoreClass(el);
+  }
+
   function applyTableOverrideToDom(tableIndex, choice) {
-    const spans = tableSpans(tableIndex);
-    for (const el of spans) {
-      if (choice === 'exclude_all') {
-        el.classList.remove('count', 'unit', 'flag');
-        el.classList.add('exclude');
-      } else {
-        el.classList.remove('exclude', 'citation', 'flag');
-        el.classList.add('count');
-      }
+    const el = tableElement(tableIndex);
+    if (!el) return;
+    const spans = el.querySelectorAll('span.span-toggle[data-span-id]');
+    for (const span of spans) {
+      if (overrides.has(span.getAttribute('data-span-id'))) continue;
+      span.classList.remove('count', 'exclude', 'citation', 'unit',
+                             'flag', 'region-ex');
+      span.classList.add(classForTableSpan(span, choice));
     }
-    const cap = document.querySelector(
-      `caption [data-table-index="${tableIndex}"]`
-    );
-    if (cap) {
-      cap.classList.remove('count', 'exclude');
-      cap.classList.add(choice === 'exclude_all' ? 'exclude' : 'count');
-    }
+    setTableBadge(tableIndex, choice);
   }
 
   // Apply a span's override state to the Map AND the DOM.
@@ -963,26 +1076,21 @@ const TABLE_ANSWERS = {{table_answers}};
     }
   }
 
-  // Apply a table's override state. `state` = 'count_all' | 'exclude_all' | null.
+  // Apply a table's override state. `state` = 'count_all' | 'exclude_all' |
+  // 'headers_only' | null.
   function applyTableState(idx, state) {
     if (state === null) {
       tableOverrides.delete(idx);
-      const spans = tableSpans(idx);
-      for (const el of spans) {
-        const spanId = el.getAttribute('data-span-id');
-        if (overrides.has(spanId)) continue;  // span override wins
-        el.classList.remove('count', 'exclude', 'citation', 'unit', 'flag');
-        el.classList.add(originalClass(el));
+      const el = tableElement(idx);
+      if (el) {
+        for (const span of el.querySelectorAll('span.span-toggle[data-span-id]')) {
+          if (overrides.has(span.getAttribute('data-span-id'))) continue;  // span override wins
+          span.classList.remove('count', 'exclude', 'citation', 'unit',
+                                'flag', 'region-ex');
+          span.classList.add(restoreClass(span));
+        }
       }
-      const cap = document.querySelector(
-        `caption [data-table-index="${idx}"]`
-      );
-      if (cap) {
-        cap.classList.remove('count', 'exclude');
-        const orig = TABLE_ANSWERS[String(idx)];
-        const isCount = orig === 'count_all' || orig === 'headers_only';
-        cap.classList.add(isCount ? 'count' : 'exclude');
-      }
+      setTableBadge(idx, TABLE_ANSWERS[String(idx)] || 'unresolved');
     } else {
       tableOverrides.set(idx, state);
       applyTableOverrideToDom(idx, state);
@@ -1034,6 +1142,7 @@ const TABLE_ANSWERS = {{table_answers}};
     loadedFromPrevious = 0;
     persist();
     updateTotal();
+    requestApply();
   }
 
   function undo() {
@@ -1049,6 +1158,7 @@ const TABLE_ANSWERS = {{table_answers}};
     persist();
     updateTotal();
     updateUndoRedoButtons();
+    requestApply();
   }
 
   function redo() {
@@ -1063,6 +1173,7 @@ const TABLE_ANSWERS = {{table_answers}};
     persist();
     updateTotal();
     updateUndoRedoButtons();
+    requestApply();
   }
 
   undoBtn.addEventListener('click', undo);
@@ -1081,8 +1192,169 @@ const TABLE_ANSWERS = {{table_answers}};
     for (const [idx, choice] of tableOverrides.entries()) {
       applyTableOverrideToDom(idx, choice);
     }
+    for (const [index, choice] of blockOverrides.entries()) {
+      applyBlockChoiceDom(index, choice);
+    }
+    for (const [id, choice] of footnoteOverrides.entries()) {
+      applyFootnoteChoiceDom(id, choice);
+    }
+    for (const text of citationsCounted) {
+      applyCitationDom(text, true);
+    }
+    refreshRegionLabels();
   }
   applySavedOverrides();
+
+  // ==========================================================
+  //  DECISION PANELS (sections, footnotes, citations, chips)
+  // ==========================================================
+  function findRow(attr, value) {
+    for (const el of document.querySelectorAll('[' + attr + ']')) {
+      if (el.getAttribute(attr) === String(value)) return el;
+    }
+    return null;
+  }
+
+  function setStateLabel(row, state) {
+    const el = row && row.querySelector('[data-state]');
+    if (!el) return;
+    el.setAttribute('data-state', state);
+    el.textContent = state;
+  }
+
+  function applyBlockChoiceDom(index, choice) {
+    const row = findRow('data-block-index', index);
+    if (!row || !row.classList.contains('block-row')) return;
+    row.setAttribute('data-block-decision', choice);
+    const chip = row.querySelector('[data-chip-state]');
+    if (chip) chip.textContent = choice === 'count' ? 'counted' : 'excluded';
+    for (const span of row.querySelectorAll('span.span-toggle[data-span-id]')) {
+      if (overrides.has(span.getAttribute('data-span-id'))) continue;
+      span.classList.remove('count', 'exclude', 'citation', 'unit',
+                            'flag', 'region-ex');
+      if (choice === 'exclude') span.classList.add('exclude');
+      else span.classList.add(span.hasAttribute('data-region')
+                              ? 'count' : restoreClass(span));
+    }
+  }
+
+  function setBlockChoice(index, choice) {
+    if (index === null || index === undefined) return;
+    blockOverrides.set(String(index), choice);
+    applyBlockChoiceDom(index, choice);
+    refreshRegionLabels();
+    persist();
+    updateTotal();
+    requestApply();
+  }
+
+  function refreshRegionLabels() {
+    for (const row of document.querySelectorAll('[data-region-blocks]')) {
+      const first = row.getAttribute('data-region-blocks').split(',')[0];
+      const state = blockOverrides.get(first)
+        || row.getAttribute('data-original-decision') || 'exclude';
+      setStateLabel(row, state === 'count' ? 'counted' : 'excluded');
+      for (const btn of row.querySelectorAll('[data-region-choice]')) {
+        btn.classList.toggle('active',
+          btn.getAttribute('data-region-choice') === state);
+      }
+    }
+  }
+
+  function applyFootnoteChoiceDom(id, choice) {
+    const row = findRow('data-footnote-id', id);
+    if (!row) return;
+    setStateLabel(row, choice === 'count' ? 'counted' : 'excluded');
+    for (const btn of row.querySelectorAll('[data-footnote-choice]')) {
+      btn.classList.toggle('active',
+        btn.getAttribute('data-footnote-choice') === choice);
+    }
+  }
+
+  function setFootnoteChoice(id, choice) {
+    footnoteOverrides.set(String(id), choice);
+    applyFootnoteChoiceDom(id, choice);
+    persist();
+    updateTotal();
+    requestApply();
+  }
+
+  function applyCitationDom(text, on) {
+    const row = findRow('data-citation', text);
+    if (!row) return;
+    setStateLabel(row, on ? 'counted' : 'excluded');
+    const btn = row.querySelector('[data-citation-choice]');
+    if (btn) {
+      btn.textContent = on ? '✓ Counts' : 'This counts';
+      btn.classList.toggle('active', on);
+    }
+  }
+
+  function setCitationCounted(text, on) {
+    if (on) citationsCounted.add(text);
+    else citationsCounted.delete(text);
+    applyCitationDom(text, on);
+    persist();
+    updateTotal();
+    requestApply();
+  }
+
+  // ==========================================================
+  //  SAVING BACK TO THE TOOL
+  // ==========================================================
+  const syncEl = document.getElementById('sync-status');
+  let applyTimer = null;
+  let inFlight = false;
+  let queued = false;
+
+  function setSync(kind, message) {
+    if (!syncEl) return;
+    syncEl.className = 'sync-status' + (kind ? ' ' + kind : '');
+    syncEl.textContent = message || '';
+  }
+
+  function buildPayload() {
+    const spanPayload = {};
+    for (const [id, decision] of overrides.entries()) {
+      if (spanById(id)) spanPayload[id] = decision;
+    }
+    return {
+      spans: spanPayload,
+      tables: Object.fromEntries(tableOverrides),
+      blocks: Object.fromEntries(blockOverrides),
+      footnotes: Object.fromEntries(footnoteOverrides),
+      citations_counted: [...citationsCounted],
+    };
+  }
+
+  function requestApply() {
+    if (!SERVER_URL) return;
+    setSync('', 'saving…');
+    clearTimeout(applyTimer);
+    applyTimer = setTimeout(doApply, 250);
+  }
+
+  async function doApply() {
+    if (!SERVER_URL || inFlight) { queued = Boolean(SERVER_URL); return; }
+    inFlight = true;
+    try {
+      const response = await fetch(SERVER_URL + 'api/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildPayload()),
+      });
+      const data = await response.json();
+      if (!data.ok) throw new Error(data.error || 'save failed');
+      serverTotal = data.total;
+      setSync('saved', 'saved · ' + data.total + ' words');
+      updateTotal();
+    } catch (err) {
+      setSync('error', 'not saved: ' + err.message);
+    } finally {
+      inFlight = false;
+      if (queued) { queued = false; requestApply(); }
+    }
+  }
 
   // ==========================================================
   //  TOTAL
@@ -1121,7 +1393,7 @@ const TABLE_ANSWERS = {{table_answers}};
   }
 
   function updateTotal() {
-    const total = computeTotal();
+    const total = serverTotal !== null ? serverTotal : computeTotal();
     if (_totalEl) {
       const delta = total - ORIGINAL_TOTAL;
       let deltaHtml = '';
@@ -1190,6 +1462,9 @@ const TABLE_ANSWERS = {{table_answers}};
         JSON.stringify({
           spans: Object.fromEntries(overrides),
           tables: Object.fromEntries(tableOverrides),
+          blocks: Object.fromEntries(blockOverrides),
+          footnotes: Object.fromEntries(footnoteOverrides),
+          citations_counted: [...citationsCounted],
         })
       );
     } catch (e) { /* ignore */ }
@@ -1335,6 +1610,71 @@ const TABLE_ANSWERS = {{table_answers}};
   document.addEventListener('click', (e) => {
     const t = e.target;
     if (!t.matches) return;
+
+    // --- Table: count whole / exclude whole / headers only ----------
+    const tableBtn = t.closest('button[data-table-choice]');
+    if (tableBtn) {
+      e.preventDefault();
+      const idx = tableBtn.getAttribute('data-table-index');
+      if (!idx) return;
+      recordAndApply([{
+        kind: 'table',
+        id: idx,
+        after: tableBtn.getAttribute('data-table-choice'),
+      }]);
+      return;
+    }
+
+    // --- Caption / text box / appendix chip -------------------------
+    const blockBtn = t.closest('button[data-block-choice]');
+    if (blockBtn) {
+      e.preventDefault();
+      const row = blockBtn.closest('.block-row');
+      if (!row) return;
+      setBlockChoice(row.getAttribute('data-block-index'),
+                     blockBtn.getAttribute('data-block-choice'));
+      return;
+    }
+
+    // --- Whole-section decision ------------------------------------
+    const regionBtn = t.closest('button[data-region-choice]');
+    if (regionBtn) {
+      e.preventDefault();
+      const row = regionBtn.closest('[data-region-blocks]');
+      if (!row) return;
+      const choice = regionBtn.getAttribute('data-region-choice');
+      for (const index of row.getAttribute('data-region-blocks').split(',')) {
+        blockOverrides.set(String(index), choice);
+        applyBlockChoiceDom(index, choice);
+      }
+      refreshRegionLabels();
+      persist();
+      updateTotal();
+      requestApply();
+      return;
+    }
+
+    // --- Footnote ---------------------------------------------------
+    const footnoteBtn = t.closest('button[data-footnote-choice]');
+    if (footnoteBtn) {
+      e.preventDefault();
+      const row = footnoteBtn.closest('[data-footnote-id]');
+      if (!row) return;
+      setFootnoteChoice(row.getAttribute('data-footnote-id'),
+                        footnoteBtn.getAttribute('data-footnote-choice'));
+      return;
+    }
+
+    // --- Citation that should count ---------------------------------
+    const citationBtn = t.closest('button[data-citation-choice]');
+    if (citationBtn) {
+      e.preventDefault();
+      const row = citationBtn.closest('[data-citation]');
+      if (!row) return;
+      const text = row.getAttribute('data-citation');
+      setCitationCounted(text, !citationsCounted.has(text));
+      return;
+    }
 
     if (t.matches('.table-toggle') && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
@@ -1667,11 +2007,49 @@ const TABLE_ANSWERS = {{table_answers}};
   });
 
   // ==========================================================
+  //  SESSION (live saving)
+  // ==========================================================
+  const doneBtn = document.getElementById('done-btn');
+
+  if (!SERVER_URL) {
+    document.body.classList.add('offline');
+    if (doneBtn) doneBtn.style.display = 'none';
+  } else {
+    setSync('', 'connected — changes save automatically');
+    if (doneBtn) {
+      doneBtn.addEventListener('click', async () => {
+        clearTimeout(applyTimer);
+        // Let any in-flight save finish before telling the tool to stop,
+        // otherwise the last click can be lost.
+        for (let i = 0; i < 60 && inFlight; i++) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        await doApply();
+        try {
+          await fetch(SERVER_URL + 'api/quit', { method: 'POST', body: '{}' });
+        } catch (e) { /* the session is already closing */ }
+        doneBtn.disabled = true;
+        setSync('saved', 'finished — you can close this tab');
+      });
+    }
+    window.addEventListener('beforeunload', () => {
+      try {
+        navigator.sendBeacon(
+          SERVER_URL + 'api/apply',
+          new Blob([JSON.stringify(buildPayload())],
+                   { type: 'application/json' })
+        );
+      } catch (e) { /* best effort */ }
+    });
+  }
+
+  // ==========================================================
   //  INIT
   // ==========================================================
   updateUndoRedoButtons();
   rebuildLowConfList();
   updateSelectionUI();
+  if (SERVER_URL) requestApply();
 })();
 </script>
 
