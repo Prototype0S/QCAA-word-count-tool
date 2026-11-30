@@ -404,5 +404,88 @@ class TestRunConcatenation(unittest.TestCase):
         self.assertEqual(self._text(para), "radius squared")
 
 
+class TestUnitAndMergeRegressions(unittest.TestCase):
+    """Units, tech adjectives and merged table cells (accuracy audit 2)."""
+
+    def test_lowercase_and_electronic_units_count(self):
+        from qcaa_word_count.helpers import classify_span
+        from qcaa_word_count.model import Decision
+
+        for tok in ("5v", "15V", "1000uf", "1000uF", "1000µF", "470uF,",
+                    "12rpm", "60hz", "60Hz", "30M", "10Ω", "5mA", "3m"):
+            _, rec = classify_span(tok)
+            self.assertEqual(
+                rec.decision, Decision.COUNT, f"{tok} -> {rec.rule_id}",
+            )
+
+    def test_tech_adjectives_are_words_not_equations(self):
+        from qcaa_word_count.helpers import classify_span
+        from qcaa_word_count.model import Decision, SpanType
+
+        for tok in ("3d", "3D", "2d", "4k", "5g"):
+            span_type, rec = classify_span(tok)
+            self.assertEqual(rec.decision, Decision.COUNT, tok)
+            self.assertEqual(span_type, SpanType.WORD, tok)
+
+    def test_numbered_first_heading_is_body_not_title_page(self):
+        import contextlib
+        import io
+
+        import docx
+
+        from qcaa_word_count.pipeline import _prepare
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = f"{tmp}/section.docx"
+            doc = docx.Document()
+            doc.add_heading("3. Building the Solution", level=1)
+            doc.add_paragraph(
+                "The prototype was assembled from laser cut plywood today."
+            )
+            doc.add_heading("Results", level=1)
+            doc.add_paragraph("The drone flew for two minutes in the test.")
+            doc.save(path)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+            self.assertEqual(document.blocks[0].region.value, "body")
+            self.assertGreater(
+                sum(1 for s in document.blocks[0].spans
+                    if s.decision_record.decision.name == "COUNT"),
+                0,
+            )
+
+    def test_vertically_merged_cell_is_counted_once(self):
+        import contextlib
+        import io
+
+        import docx
+
+        from qcaa_word_count.pipeline import recompute_with_overrides
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = f"{tmp}/merged.docx"
+            doc = docx.Document()
+            doc.add_paragraph(
+                "Intro paragraph with enough words to look like body prose."
+            )
+            table = doc.add_table(rows=3, cols=2)
+            table.cell(1, 0).merge(table.cell(2, 0))
+            table.cell(1, 0).text = "Vertical Cell Words"
+            table.cell(1, 1).text = "10"
+            table.cell(2, 1).text = "30"
+            doc.save(path)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                document, _ = recompute_with_overrides(
+                    path, "include-all", {}, save=False, load=False,
+                )
+            texts = [c.text for row in document.tables[0].rows for c in row]
+            self.assertEqual(
+                texts.count("Vertical Cell Words"), 1, texts,
+            )
+            self.assertEqual(texts.count("30"), 1, texts)
+
+
 if __name__ == "__main__":
     unittest.main()

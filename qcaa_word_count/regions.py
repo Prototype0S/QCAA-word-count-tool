@@ -44,6 +44,27 @@ _BODY_START_HEADINGS = frozenset({
 })
 
 
+def _is_cover_line(text: str) -> bool:
+    """True if ``text`` reads like part of a title page.
+
+    Author, date, subtitle, school — short, no sentence-ending
+    punctuation — or a stated word-count line.
+    """
+    t = text.strip()
+    if not t:
+        return False
+    if _STATED_COUNT_LINE_RE.search(t):
+        return True
+    return len(t.split()) <= 12 and not t.rstrip().endswith(('.', '!', '?', ':'))
+
+
+def _next_content_block(blocks, idx: int):
+    for j in range(idx + 1, len(blocks)):
+        if blocks[j].text.strip():
+            return blocks[j]
+    return None
+
+
 def _normalise_heading(text: str) -> str:
     """Lower-case a heading, dropping parentheticals and trailing punctuation.
 
@@ -125,7 +146,16 @@ def detect_regions(document: Document) -> None:
                     _region_for_heading(text) is not None
                     or key in _BODY_START_HEADINGS
                 )
-                if not starts_body and idx == first_content and has_body_heading:
+                # The next block must still look like a cover line. A real
+                # cover continues with an author / date / word-count line;
+                # a numbered body heading ("3. Building the Solution") is
+                # followed by prose, and promoting it to the title page
+                # silently dropped those words.
+                next_block = _next_content_block(document.blocks, idx)
+                if (not starts_body and idx == first_content
+                        and has_body_heading
+                        and next_block is not None
+                        and _is_cover_line(next_block.text)):
                     # Document title: part of the cover, keep the window open.
                     block.region = Region.TITLE_PAGE
                     continue

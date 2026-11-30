@@ -97,14 +97,22 @@ def _ingest_paragraph(para, document: Document, block_index: int) -> int:
 def _ingest_table(raw_table, t_idx: int, position: int) -> Table:
     table = Table(table_index=t_idx, block_index=position)
 
+    # Seen across the whole table, not per row: a vertically merged cell
+    # hands back the origin <w:tc> on every spanned row, so per-row
+    # deduplication counted "Merged Header" once per row.
+    #
+    # Identity, not id(): ``id()`` reuses addresses once the lxml proxy
+    # for an earlier cell has been garbage collected, which also
+    # *collapsed* unrelated cells.
+    seen_tc: list = []
+
     for r_idx, raw_row in enumerate(raw_table.rows):
         row_blocks = []
-        seen_tc_in_row: set[int] = set()
         for c_idx, raw_cell in enumerate(raw_row.cells):
-            tc_id = id(raw_cell._tc)
+            tc = raw_cell._tc
             synthetic_index = 100_000 + t_idx * 1000 + r_idx * 100 + c_idx
 
-            if tc_id in seen_tc_in_row:
+            if any(tc is seen for seen in seen_tc):
                 cell_block = Block(
                     block_type=BlockType.TABLE_CELL,
                     block_index=synthetic_index,
@@ -114,7 +122,7 @@ def _ingest_table(raw_table, t_idx: int, position: int) -> Table:
                 cell_block.math_object_count = 0
                 row_blocks.append(cell_block)
                 continue
-            seen_tc_in_row.add(tc_id)
+            seen_tc.append(tc)
 
             text, math_count = cell_text(raw_cell)
             cell_block = Block(

@@ -249,16 +249,31 @@ def is_url_token(tok: str) -> bool:
 # the single-codepoint "℃"/"℉" form.
 _NUMBER_UNIT_RE = re.compile(
     r"^-?(\d+(?:\.\d+)?)"
-    r"(°?[a-zA-Z][a-zA-Z0-9/%\^]*"
+    r"(°?[a-zA-ZµμΩω][a-zA-Z0-9/%\^Ωω]*"
     r"|[℃℉])$"
 )
 
-_UNIT_ONLY_RE = re.compile(
-    r"^(?:kg|g|mg|µg|μg|m|cm|mm|km|nm|µm|μm|s|ms|h|hr|hrs|min|mins|"
-    r"L|mL|dL|cL|µL|μL|mol|mmol|µmol|μmol|K|N|J|kJ|MJ|W|kW|V|mV|"
-    r"A|mA|Pa|kPa|MPa|Hz|kHz|MHz|rad|sr|cd|lm|lx|Bq|Gy|Sv|kat|bar|atm|psi|"
-    r"°C|°|°F|℃|℉)$"
+# Unit suffixes that make a number+unit token a *measurement* (counted).
+# Matched case-insensitively: students write "5v" and "5V", "1000uf" and
+# "1000uF" in the same document, and the old case-sensitive list counted
+# one and dropped the other. The list covers SI units plus the electrical
+# and electronic ones (F/µF, H, Ω, Ah, rpm, GHz) that appear in
+# electronics and physics reports.
+_UNIT_SYMBOLS = (
+    "kg|g|mg|µg|μg|t|"
+    "m|cm|mm|km|nm|µm|μm|in|ft|yd|mi|"
+    "s|ms|µs|μs|ns|h|hr|hrs|min|mins|"
+    "l|ml|dl|cl|µl|μl|ul|"
+    "mol|mmol|µmol|μmol|"
+    "k|n|kn|j|kj|mj|w|kw|mw|gw|wh|kwh|"
+    "v|mv|kv|a|ma|µa|ua|na|ah|mah|"
+    "pa|kpa|mpa|gpa|hz|khz|mhz|ghz|"
+    "f|mf|uf|µf|nf|pf|h|mh|uh|µh|"
+    "ω|ohm|ohms|kω|mω|"
+    "rpm|rad|sr|cd|lm|lx|bq|gy|sv|kat|bar|atm|psi|"
+    "°c|°|°f|℃|℉"
 )
+_UNIT_ONLY_RE = re.compile(r"^(?:" + _UNIT_SYMBOLS + r")$", re.IGNORECASE)
 
 _ORDINAL_RE = re.compile(r"^-?\d+(?:st|nd|rd|th)$", re.IGNORECASE)
 
@@ -311,6 +326,12 @@ def is_symbol_token(tok: str) -> bool:
 
 def is_equation_token(tok: str) -> bool:
     if _NUMBER_WORD_NUMBER_RE.match(tok):
+        return False
+
+    # "3D", "2D", "4K", "5G" are prose adjectives, not equations. The
+    # exemption in is_number_unit_token was undone by the "\d+[a-z]"
+    # fall-through below, so "3d modelling" was excluded as an equation.
+    if tok.lower() in _TECH_ADJECTIVES:
         return False
 
     if any(op in tok for op in MATH_SYMBOLS):
