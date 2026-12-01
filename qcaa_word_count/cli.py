@@ -25,7 +25,8 @@ EXCLUDED:
   - title page, contents, abstract
   - visual elements (by-lines, banners, captions, call-outs)
   - raw or processed data in tables, figures, diagrams
-  - numbers, symbols, equations, calculations
+  - numbers, symbols, equations, calculations, dates
+  - web links and email addresses
   - bibliography / reference list
   - appendixes (only if supplementary-only)
   - page numbers
@@ -50,9 +51,9 @@ def _banner() -> None:
     print(bold("How do you want to run it?"))
     print()
     print(f"  {yellow('[1]')} {green('Include everything')}  {dim('(fastest)')}")
-    print(f"      Accept every suggestion. Numbers, symbols, equations and")
-    print(f"      citations are still excluded. Tables, captions, footnotes")
-    print(f"      and appendixes are all counted.")
+    print(f"      Numbers, symbols, equations and citations are still")
+    print(f"      excluded. Tables, captions, footnotes and appendixes are")
+    print(f"      all counted.")
     print()
     print(f"  {yellow('[2]')} {green('Review each decision')}  {dim('(most accurate)')}")
     print(f"      Opens the colour-coded preview in your browser. Decide")

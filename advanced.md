@@ -439,6 +439,8 @@ fired:
 '5v' -> unit / I-MEASUREMENT / count  (measurement (unit counts per QCAA rules))
 
   [     ] URL
+  [     ] email
+  [     ] date
   [     ] temperature unit
   [MATCH] number + unit — measurements count, other number+suffix tokens are numbers
   ...

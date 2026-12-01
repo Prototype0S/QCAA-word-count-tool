@@ -167,14 +167,14 @@ def resolve_appendixes(document: Document, auto_accept: bool) -> bool:
         [
             ("exclude", f"{red('Exclude')} this appendix"),
             ("include", f"{green('Include')} this appendix"),
-            ("all",     "Accept suggestions for all remaining prompts"),
+            ("all",     "Include everything from here on (stop asking)"),
         ],
         default_key="exclude",
     )
     if choice == "all":
         for b in appendix_blocks:
             b.region_record.as_manual_override(
-                Decision.COUNT, reason="Auto-accepted (user chose Accept All)",
+                Decision.COUNT, reason="Auto-accepted (user chose include everything)",
             )
         return True
     dec = Decision.EXCLUDE if choice == "exclude" else Decision.COUNT
@@ -258,6 +258,15 @@ def resolve_tables(document: Document, auto_accept: bool) -> bool:
 
         print()
         print(grey(f"--- Table {i} of {len(document.tables)} ---"))
+        if auto_accept:
+            # "Include everything from here on" must actually stop asking;
+            # it used to set the flag and keep prompting every table.
+            table.answer = TableAnswer.COUNT_ALL
+            apply_table_answer(
+                table, TableAnswer.COUNT_ALL,
+                reason="Auto-accepted (user chose include everything)",
+            )
+            continue
         conf = table.suggestion_confidence
         if table.suggestion.value == "information":
             sugg = green(table.suggestion.value)
@@ -282,7 +291,7 @@ def resolve_tables(document: Document, auto_accept: bool) -> bool:
                 ("exclude_all",  f"{red('Exclude the whole table')} (raw data or calculations)"),
                 ("headers_only", f"{yellow('Count the header row only')}, exclude the data rows"),
                 ("help",         "Explain the QCAA rule for tables"),
-                ("all",          "Accept the tool's suggestions for remaining tables"),
+                ("all",          "Include everything from here on (stop asking)"),
             ],
             default_key=default_key,
         )
@@ -294,7 +303,7 @@ def resolve_tables(document: Document, auto_accept: bool) -> bool:
                     ("count_all",    "Count the table (words only)"),
                     ("exclude_all",  "Exclude the whole table"),
                     ("headers_only", "Count the header row only"),
-                    ("all",          "Accept the tool's suggestions for remaining tables"),
+                    ("all",          "Include everything from here on (stop asking)"),
                 ],
                 default_key=default_key,
             )
@@ -303,7 +312,7 @@ def resolve_tables(document: Document, auto_accept: bool) -> bool:
             table.answer = TableAnswer.COUNT_ALL
             apply_table_answer(
                 table, TableAnswer.COUNT_ALL,
-                reason="Auto-accepted (user chose Accept All)",
+                reason="Auto-accepted (user chose include everything)",
             )
             continue
         table.answer = TableAnswer(choice)
@@ -336,6 +345,12 @@ def resolve_captions(document: Document, auto_accept: bool) -> bool:
     for i, block in enumerate(caption_blocks, start=1):
         if block.region_record.decision in (Decision.COUNT, Decision.EXCLUDE):
             continue
+        if auto_accept:
+            block.region_record.as_manual_override(
+                Decision.COUNT,
+                reason="Auto-accepted (user chose include everything)",
+            )
+            continue
         print()
         print(grey(f"--- Caption {i} of {len(caption_blocks)} ---"))
         print(f'  "{cyan(block.text.strip()[:120])}"')
@@ -345,7 +360,7 @@ def resolve_captions(document: Document, auto_accept: bool) -> bool:
                 ("count",   f"{green('Count')} it (a word is a word - overrides the default)"),
                 ("exclude", f"{red('Exclude')} it (QCAA treats captions as visual elements)"),
                 ("help",    "Explain the QCAA rule for captions"),
-                ("all",     "Accept suggestions for all remaining captions"),
+                ("all",     "Include everything from here on (stop asking)"),
             ],
             default_key="exclude",
         )
@@ -356,14 +371,14 @@ def resolve_captions(document: Document, auto_accept: bool) -> bool:
                 [
                     ("count",   "Count it"),
                     ("exclude", "Exclude it"),
-                    ("all",     "Accept suggestions for all remaining captions"),
+                    ("all",     "Include everything from here on (stop asking)"),
                 ],
                 default_key="exclude",
             )
         if choice == "all":
             auto_accept = True
             block.region_record.as_manual_override(
-                Decision.COUNT, reason="Auto-accepted (user chose Accept All)",
+                Decision.COUNT, reason="Auto-accepted (user chose include everything)",
             )
         elif choice == "exclude":
             block.region_record.as_manual_override(
@@ -401,6 +416,15 @@ def resolve_footnotes(document: Document, auto_accept: bool) -> bool:
     for i, fn in enumerate(document.footnotes, start=1):
         if fn.answer is not None:
             continue
+        if auto_accept:
+            fn.answer = "count"
+            fn.answer_record = DecisionRecord(
+                decision=Decision.COUNT,
+                rule_id="F-AUTO", confidence=0.6,
+                reason="Auto-accepted (user chose include everything)",
+                source="manual",
+            )
+            continue
         print()
         print(grey(f"--- Footnote {i} of {len(document.footnotes)} ({fn.kind}) ---"))
         print(f'  "{cyan(fn.text[:200])}"')
@@ -414,7 +438,7 @@ def resolve_footnotes(document: Document, auto_accept: bool) -> bool:
             [
                 ("exclude", f"{red('Exclude')} (purely a bibliographic reference)"),
                 ("count",   f"{green('Count')} (contains commentary or content)"),
-                ("all",     "Accept suggestions for all remaining footnotes"),
+                ("all",     "Include everything from here on (stop asking)"),
             ],
             default_key=default,
         )
@@ -424,7 +448,7 @@ def resolve_footnotes(document: Document, auto_accept: bool) -> bool:
             fn.answer_record = DecisionRecord(
                 decision=Decision.COUNT,
                 rule_id="F-AUTO", confidence=0.6,
-                reason="Auto-accepted (user chose Accept All)", source="manual",
+                reason="Auto-accepted (user chose include everything)", source="manual",
             )
             continue
         fn.answer = choice  # type: ignore

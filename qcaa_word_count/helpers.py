@@ -232,6 +232,11 @@ SUBSCRIPT_DIGITS = set("₀₁₂₃₄₅₆₇₈₉")
 GREEK_LETTERS = set("αβγδεζηθικλμνξοπρστυφχψωΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ")
 MATH_SYMBOLS = EQUATION_CHARS | {"→", "←", "⇒", "⇔", "∈", "∉", "∪", "∩", "°", "′", "″"}
 
+# "½" and friends are numbers, not words: "a ½ cup" is a quantity, and the
+# token counted as one when it was written as a single codepoint.
+FRACTION_CHARS = set("½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅐⅛⅜⅝⅞⅑⅒")
+
+
 # ---------------------------------------------------------------------------
 # Temperature units
 #
@@ -291,6 +296,58 @@ def is_url_token(tok: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Email addresses
+#
+# "test@example.com" is a web address, not a word: QCAA excludes web links,
+# and a student's report loses a word for every address it quotes. It has
+# no "://", so the URL rule never saw it.
+# ---------------------------------------------------------------------------
+
+_EMAIL_RE = re.compile(
+    r"^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$"
+)
+
+_EDGE_PUNCT = ".,;:!?()[]{}\"'<>"
+
+
+def is_email_token(tok: str) -> bool:
+    return bool(_EMAIL_RE.match(tok.strip(_EDGE_PUNCT)))
+
+
+# ---------------------------------------------------------------------------
+# Dates
+#
+# "3/4/2026" is a number, not a calculation. Both are excluded, but the
+# tooltip used to say "equation", which reads as a bug to the student.
+# ---------------------------------------------------------------------------
+
+_DATE_RE = re.compile(r"^\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}$")
+
+
+def is_date_token(tok: str) -> bool:
+    core = tok.strip(_EDGE_PUNCT)
+    return bool(_DATE_RE.match(core)) and not core.endswith(".")
+
+
+def is_superscript_unit_token(tok: str) -> bool:
+    """A bare unit carrying a power: "m²", "cm³", "s⁻¹".
+
+    "5m²" is a measurement, but when the number is separated by a space
+    ("20 m²") the unit stands alone and the equation rule used to claim
+    it, because a superscript digit looks like arithmetic.
+    """
+    base = tok.rstrip("".join(SUPERSCRIPT_DIGITS))
+    if base == tok or not base:
+        return False
+    # Two-letter bases are unambiguous ("cm³"). A single letter is only a
+    # unit when the power makes it one: "m²" is an area, but "x²" and
+    # "v²" are variables.
+    if len(base) < 2 and base != "m":
+        return False
+    return bool(_UNIT_ONLY_RE.match(base))
+
+
+# ---------------------------------------------------------------------------
 # Token classification
 # ---------------------------------------------------------------------------
 
@@ -346,7 +403,7 @@ _NUMBER_WORD_NUMBER_RE = re.compile(
 
 def is_numeric_token(tok: str) -> bool:
     has_letter = any(c.isalpha() for c in tok)
-    has_digit = any(c.isdigit() for c in tok)
+    has_digit = any(c.isdigit() or c in FRACTION_CHARS for c in tok)
     return has_digit and not has_letter
 
 
@@ -410,7 +467,10 @@ def is_equation_token(tok: str) -> bool:
         return True
     if re.fullmatch(r"-?\d+(?:\.\d+)?[a-z]", tok):
         return True
-    if any(op in tok for op in "+-/"):
+    # Comparison operators belong here too: "p<0.05" and "x>3" are
+    # statistics/arithmetic, but "<" and ">" were missing from the set and
+    # the tokens counted as words.
+    if any(op in tok for op in "+-/<>\u2264\u2265"):
         if any(c.isdigit() for c in tok):
             letters = "".join(c for c in tok if c.isalpha())
             return len(letters) < 3
@@ -515,6 +575,18 @@ def classify_span(
             "URLs are excluded (not a word)",
         )
 
+    if is_email_token(tok):
+        return SpanType.SYMBOL, _rec(
+            Decision.EXCLUDE, "I-EMAIL", 0.95,
+            "email addresses are excluded (not a word)",
+        )
+
+    if is_date_token(match_tok):
+        return SpanType.NUMBER, _rec(
+            Decision.EXCLUDE, "I-DATE", 0.9,
+            "dates are numbers (excluded)",
+        )
+
     # Temperature units in every form: "°C", "°F", "℃", "℉". The
     # single-codepoint forms can appear standalone ("100 ℃") or glued
     # to the number ("100℃", handled by is_number_unit_token below).
@@ -534,6 +606,13 @@ def classify_span(
         return SpanType.NUMBER, _rec(
             Decision.EXCLUDE, "I-NUMBER-UNIT", 0.95,
             "number with unrecognised suffix (treated as a number)",
+        )
+
+    # A bare unit with a power ("20 m²") is still a unit, not arithmetic.
+    if is_superscript_unit_token(match_tok):
+        return SpanType.UNIT, _rec(
+            Decision.COUNT, "I-UNIT", 0.9,
+            "unit of measurement (counted)",
         )
 
     if is_equation_token(match_tok):
@@ -611,10 +690,14 @@ def explain_token(tok: str, *,
     match_tok = stripped or tok
     steps: list[tuple[str, bool, str]] = [
         ("URL", is_url_token(match_tok), "URLs are excluded"),
+        ("email", is_email_token(tok), "email addresses are excluded"),
+        ("date", is_date_token(match_tok), "dates are numbers"),
         ("temperature unit", _is_temperature_unit(match_tok),
          "temperature units count"),
         ("number + unit", is_number_unit_token(match_tok),
          "measurements count, other number+suffix tokens are numbers"),
+        ("superscript unit", is_superscript_unit_token(match_tok),
+         "units count"),
         ("equation", is_equation_token(match_tok), "equations are excluded"),
         ("symbol", is_symbol_token(tok), "symbols are excluded"),
         ("number", is_numeric_token(match_tok), "numbers are excluded"),

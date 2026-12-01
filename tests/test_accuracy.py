@@ -871,6 +871,111 @@ class TestExplainAndNotices(unittest.TestCase):
                                 for n in document.notices))
 
 
+class TestStressTestFindings(unittest.TestCase):
+    """Regressions found while reconciling the tool against a manual count.
+
+    Email addresses, dates, spaced units with a power ("20 m²"), statistics
+    written with "<", and the terminal "include everything from here on"
+    option, which set the flag but kept prompting.
+    """
+
+    def test_email_address_is_not_a_word(self):
+        from qcaa_word_count.helpers import classify_span
+
+        _, rec = classify_span("test@example.com")
+        self.assertEqual(rec.rule_id, "I-EMAIL")
+        self.assertEqual(rec.decision.name, "EXCLUDE")
+        # Trailing punctuation and brackets are stripped before matching.
+        for tok in ("test@example.com,", "(test@example.com)",
+                    "first.last+tag@mail.example.org."):
+            self.assertEqual(classify_span(tok)[1].rule_id, "I-EMAIL", tok)
+
+    def test_email_only_changes_the_count_by_one_word(self):
+        import contextlib
+        import io
+
+        import docx
+
+        from qcaa_word_count.pipeline import recompute_with_overrides
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = f"{tmp}/email.docx"
+            doc = docx.Document()
+            doc.add_paragraph(
+                "An email address such as test@example.com contains tokens.")
+            doc.save(path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                _, result = recompute_with_overrides(
+                    path, "review", {}, save=False, load=False)
+            # "An email address such as contains tokens." = 7 words.
+            self.assertEqual(result["total"], 7)
+
+    def test_dates_are_numbers_not_equations(self):
+        from qcaa_word_count.helpers import classify_span
+
+        for tok in ("3/4/2026", "2026-12-01", "01.11.2026"):
+            _, rec = classify_span(tok)
+            self.assertEqual(rec.rule_id, "I-DATE", tok)
+            self.assertEqual(rec.decision.name, "EXCLUDE", tok)
+
+    def test_spaced_unit_with_a_power_still_counts(self):
+        from qcaa_word_count.helpers import classify_span
+
+        _, rec = classify_span("m²")
+        self.assertEqual((rec.rule_id, rec.decision.name), ("I-UNIT", "COUNT"))
+        _, rec = classify_span("cm³")
+        self.assertEqual(rec.decision.name, "COUNT")
+        # Variables squared are still arithmetic.
+        for tok in ("x²", "v²", "r²"):
+            self.assertEqual(classify_span(tok)[1].rule_id, "I-EQUATION", tok)
+
+    def test_statistics_with_comparison_operators_are_excluded(self):
+        from qcaa_word_count.helpers import classify_span
+
+        for tok in ("p<0.05", "p>0.05", "p≤0.01", "n>30"):
+            self.assertEqual(
+                classify_span(tok)[1].decision.name, "EXCLUDE", tok)
+
+    def test_vulgar_fractions_are_numbers(self):
+        from qcaa_word_count.helpers import classify_span
+
+        for tok in ("½", "⅓", "2½"):
+            self.assertEqual(classify_span(tok)[1].rule_id, "I-NUMBER", tok)
+
+    def test_include_everything_stops_prompting(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        import docx
+
+        from qcaa_word_count import interactive
+        from qcaa_word_count.model import TableAnswer
+        from qcaa_word_count.pipeline import _prepare
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = f"{tmp}/two_tables.docx"
+            doc = docx.Document()
+            doc.add_paragraph("Intro paragraph before the tables.")
+            for _ in range(2):
+                table = doc.add_table(rows=2, cols=2)
+                table.cell(0, 0).text = "Header one"
+                table.cell(0, 1).text = "Header two"
+                table.cell(1, 0).text = "Value one"
+                table.cell(1, 1).text = "Value two"
+            doc.save(path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+                with mock.patch.object(interactive, "_menu",
+                                       return_value="all") as menu:
+                    auto = interactive.resolve_tables(
+                        document, auto_accept=False)
+            self.assertTrue(auto)
+            self.assertEqual(menu.call_count, 1, "prompted after 'all'")
+            self.assertTrue(all(t.answer == TableAnswer.COUNT_ALL
+                                for t in document.tables))
+
+
 if __name__ == "__main__":
     unittest.main()
 

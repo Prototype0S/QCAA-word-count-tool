@@ -22,8 +22,10 @@ I've made sure to try to make it super user friendly, using rich text to add col
 
 - Counts all body text: paragraphs, headings/subheadings, table text and
   quotations (these are just normal text, nothing special needed)
-- Strips out standalone numbers/symbols (`42`, `3.14`, `%`) while keeping
-  abbreviations, units and chemical formulas (`kg`, `KOH`, `LPG`, `37kg`)
+- Strips out standalone numbers/symbols (`42`, `3.14`, `%`) and dates
+  (`3/4/2026`) while keeping abbreviations, units and chemical formulas
+  (`kg`, `KOH`, `LPG`, `37kg`, `20 m²`)
+- Excludes web links and email addresses (`https://…`, `test@example.com`)
 - Reads footnotes/endnotes directly from the file and asks once whether
   they're bibliography-only
 - Detects text inserted via Word's built-in Citation tool (or
