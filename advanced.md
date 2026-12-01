@@ -426,6 +426,34 @@ python qcaa_word_count.py --explain
 Prints the full word-length rules summary. Doesn't need a file. Use it
 when you want to check exactly what counts before running anything.
 
+### `--why TOKEN` — show how one word was classified
+
+```
+python qcaa_word_count.py --why 5v
+```
+
+Prints every check the classifier runs, in order, and marks the one that
+fired:
+
+```
+'5v' -> unit / I-MEASUREMENT / count  (measurement (unit counts per QCAA rules))
+
+  [     ] URL
+  [     ] temperature unit
+  [MATCH] number + unit — measurements count, other number+suffix tokens are numbers
+  ...
+```
+
+Use it when a word in the preview has a decision you did not expect. It
+reads the same code path as the preview, so it cannot disagree with it.
+
+### The "Not counted" panel
+
+Anything found in the file that the count ignores is listed in the
+review page and printed once in the terminal: words in headers and
+footers, Word's embedded (altChunk) content, and ink annotations. A word
+counter that silently drops text is worse than one that says it did.
+
 ### `--help` — see every flag
 
 ```

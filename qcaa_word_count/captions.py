@@ -15,9 +15,11 @@ import re
 from .model import Block, BlockType, Decision, DecisionRecord, Document, Region
 
 # A caption MUST start with a label. This is the strongest signal.
+# "Table 2-3" / "Figure 4.1" are one label; the separator after it must
+# be a colon or a dash with spacing, not the hyphen inside the number.
 CAPTION_LABEL_RE = re.compile(
     r"^\s*(?:figure|fig\.?|table|tbl\.?|chart|graph|diagram|image|"
-    r"photo|map|exhibit|plate)\s*[\dIVXivx]+(?:\.[\d]+)?[a-z]?\b",
+    r"photo|map|exhibit|plate)\s*[\dIVXivx]+(?:[.\-\u2013][\d]+)?[a-z]?\b",
     re.IGNORECASE,
 )
 
@@ -26,11 +28,18 @@ SOURCE_RE = re.compile(
     re.IGNORECASE,
 )
 
-BYLINE_RE = re.compile(
+_BYLINE_LEAD_RE = re.compile(
     r"^\s*(?:by|words by|written by|illustration by|illustrated by|"
-    r"photo by|images? by)\s+\S",
+    r"photo by|images? by)\s+(\S+)",
     re.IGNORECASE,
 )
+
+# A by-line is one line: "By Edward Carroll". The old pattern matched any
+# sentence starting with "By ", so "By 2020, the project was complete."
+# and "By comparing the two designs…" were excluded as by-lines.
+_BYLINE_STOP_RE = re.compile(r"^(?:19|20)\d{2}\b|^\d|^[a-z]+ing\b",
+                             re.IGNORECASE)
+_MAX_BYLINE_WORDS = 8
 
 # Continuation verbs that turn "Figure 3 shows..." into prose.
 # These only count when they appear *immediately after* the label,
@@ -40,6 +49,23 @@ _CONTINUATION_VERBS = (
     "compares", "summarises", "summarizes", "presents", "outlines",
     "explains", "details", "sets out",
 )
+
+
+def _is_byline(text: str) -> bool:
+    """True for "By Edward Carroll", false for prose starting with "By".
+
+    A by-line is short and the word after "by" is a name: capitalised,
+    not a year, not a gerund ("By comparing the two designs…").
+    """
+    if len(text.split()) > _MAX_BYLINE_WORDS:
+        return False
+    match = _BYLINE_LEAD_RE.match(text)
+    if not match:
+        return False
+    first = match.group(1)
+    if _BYLINE_STOP_RE.match(first):
+        return False
+    return bool(first[:1].isupper() or first[:1] in "\"'(")
 
 
 def looks_like_caption(block: Block) -> tuple[bool, str]:
@@ -58,7 +84,7 @@ def looks_like_caption(block: Block) -> tuple[bool, str]:
     # Source and by-line are separate
     if SOURCE_RE.match(text):
         return True, "source"
-    if BYLINE_RE.match(text):
+    if _is_byline(text):
         return True, "by-line"
 
     # Must lead with a caption label
@@ -66,27 +92,33 @@ def looks_like_caption(block: Block) -> tuple[bool, str]:
     if not label_match:
         return False, ""
 
-    # After the label, check for continuation verbs that would make
-    # this prose ("Figure 3 shows ..."). Only reject if the verb
-    # appears *before* a colon/em-dash — otherwise it's a label like
-    # "Figure 3: Comparison, showing the effect of X" (a real caption).
     rest = text[label_match.end():]
-    # Strip the separator if present
-    sep_match = re.match(r"\s*[:.\u2013\u2014\-]\s*", rest)
+
+    # A real separator is a colon or a dash with whitespace after it
+    # ("Figure 3: ..." / "Figure 3 – ..."). A bare hyphen is the one
+    # inside a label ("Table 2-3"), so it does not count as a separator.
+    sep_match = re.match(r"\s*(?::|[\u2013\u2014])\s*\S", rest)
     if sep_match:
-        # There is a separator — this is a caption of the form
-        # "Figure 3: ...". The label is separated from the body, so
-        # continuation verbs in the body don't disqualify it.
+        # A caption is one line, not a paragraph — a 40-word block that
+        # merely starts with "Table 2:" is prose.
+        if len(text.split()) > 25:
+            return False, ""
         return True, "caption"
 
-    # No separator — check for prose continuation
+    # No separator — check for prose continuation ("Table 2 contains the
+    # results of the experiment.", "Table 2-3 shows the results.").
     rest_words = rest.lower().split()[:3]
     if any(w.rstrip(",.;:") in _CONTINUATION_VERBS for w in rest_words):
         return False, ""
 
-    # No separator, no continuation verb — but it must still be
-    # short to count as a caption (a caption is one line, not a
-    # paragraph)
+    # A lowercase word straight after the label, in a sentence that ends
+    # like a sentence, is prose rather than a title-like caption.
+    first_word = rest.strip().split(" ")[0] if rest.strip() else ""
+    if first_word[:1].islower() and text.rstrip().endswith((".", "!", "?")):
+        return False, ""
+
+    # No separator, no continuation verb — but it must still be short to
+    # count as a caption (a caption is one line, not a paragraph)
     if len(text.split()) > 25:
         return False, ""
 

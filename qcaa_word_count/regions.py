@@ -5,6 +5,7 @@ import re
 
 from .helpers import heading_level_from_style
 from .model import Block, BlockType, Decision, DecisionRecord, Document, Region
+from .stated import looks_like_stated_line
 
 SECTION_TRIGGERS = {
     "contents": "contents",
@@ -53,7 +54,7 @@ def _is_cover_line(text: str) -> bool:
     t = text.strip()
     if not t:
         return False
-    if _STATED_COUNT_LINE_RE.search(t):
+    if looks_like_stated_line(t):
         return True
     return len(t.split()) <= 12 and not t.rstrip().endswith(('.', '!', '?', ':'))
 
@@ -65,13 +66,22 @@ def _next_content_block(blocks, idx: int):
     return None
 
 
-def _normalise_heading(text: str) -> str:
-    """Lower-case a heading, dropping parentheticals and trailing punctuation.
+# "6. References", "7. Appendix A: Raw Data", "IV. Method" — students
+# number their headings, and the number stopped the exact-match trigger
+# from firing, so the whole reference list or appendix was counted.
+_HEADING_NUMBER_RE = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)*|[IVXLC]+|[ivxlc]+)[.)]?\s+"
+)
 
-    "References (APA 7)" -> "references";  "Appendix A: Raw Data" ->
-    "appendix a raw data".
+
+def _normalise_heading(text: str) -> str:
+    """Lower-case a heading, dropping numbering, parentheticals and punctuation.
+
+    "References (APA 7)" -> "references";  "6. References" -> "references";
+    "Appendix A: Raw Data" -> "appendix a raw data".
     """
     t = re.sub(r"\s*\([^)]*\)", "", text).strip().lower()
+    t = _HEADING_NUMBER_RE.sub("", t)
     t = t.rstrip(":.-–— ")
     return re.sub(r"\s+", " ", t)
 
@@ -140,6 +150,11 @@ def detect_regions(document: Document) -> None:
 
         # --- Opening title-page window ---------------------------------
         if in_title_page:
+            # A stated count is always a cover line, whatever style it
+            # uses — "Word Count: 1180" is often styled as a heading.
+            if looks_like_stated_line(text):
+                block.region = Region.TITLE_PAGE
+                continue
             if block.block_type == BlockType.HEADING:
                 key = _normalise_heading(text)
                 starts_body = (
@@ -167,7 +182,7 @@ def detect_regions(document: Document) -> None:
                 continue
             else:
                 # (1) Stated word-count line is always title page.
-                if _STATED_COUNT_LINE_RE.search(text):
+                if looks_like_stated_line(text):
                     block.region = Region.TITLE_PAGE
                     continue
 
@@ -201,14 +216,40 @@ def detect_regions(document: Document) -> None:
             level = heading_level_from_style(block.style_name) or 1
             heading_region = _region_for_heading(text)
             if heading_region is not None:
-                current_region = heading_region
-                current_level = level
+                # A recognised heading *inside* an appendix at a deeper
+                # level is an appendix subsection ("Appendix A" H1, then
+                # "References" H2). Resetting to REFERENCES there
+                # stranded the rest of the appendix: those blocks were
+                # excluded and no longer offered in the appendix prompt.
+                if (current_region == Region.APPENDIX
+                        and current_level is not None
+                        and level > current_level):
+                    block.region = Region.APPENDIX
+                else:
+                    current_region = heading_region
+                    current_level = level
             elif current_region not in (Region.BODY, Region.TITLE_PAGE):
                 if current_level is not None and level <= current_level:
                     current_region = Region.BODY
                     current_level = None
             block.region = current_region
         else:
+            # A section title typed as bold body text ("Contents",
+            # "References") is a section start too. Only an exact,
+            # very short match counts, so a sentence that merely
+            # mentions references stays body text.
+            short = len(text.split()) <= 5
+            key = _normalise_heading(text)
+            typed_region = _region_for_heading(text) if short else None
+            if typed_region is not None:
+                current_region = typed_region
+                current_level = 1
+            elif (short and key in _BODY_START_HEADINGS
+                    and current_region not in (Region.BODY, Region.TITLE_PAGE)):
+                # "Introduction" as bold text closes a contents/
+                # references/appendix section just as a heading would.
+                current_region = Region.BODY
+                current_level = None
             block.region = current_region
 
     _rescue_untitled_document(document)
@@ -235,7 +276,7 @@ def _rescue_untitled_document(document: Document) -> None:
         return
     if any(b.region != Region.TITLE_PAGE for b in nonempty):
         return
-    if any(_STATED_COUNT_LINE_RE.search(b.text) for b in nonempty):
+    if any(looks_like_stated_line(b.text) for b in nonempty):
         return
     # Record that a real cover page may have been promoted, so the
     # pipeline can say so instead of silently counting a cover.
@@ -260,6 +301,15 @@ def assign_table_regions(document: Document) -> None:
     items.sort(key=lambda x: (x[0], x[1]))
 
     current_region = Region.BODY
+    # A cover laid out as a table before any paragraph: nothing precedes
+    # it, so seeding BODY made its cells countable and hid the stated
+    # count. A table that states a word count is a cover table.
+    if items and items[0][2] == "table":
+        first_table = items[0][3]
+        if any(looks_like_stated_line(cell.text)
+               for row in first_table.rows for cell in row):
+            current_region = Region.TITLE_PAGE
+
     for _, _, kind, obj in items:
         if kind == "block":
             current_region = obj.region  # type: ignore[union-attr]
@@ -268,10 +318,6 @@ def assign_table_regions(document: Document) -> None:
 
 
 _SENTENCE_END_RE = re.compile(r"[.!?](?:\s|$)")
-_STATED_COUNT_LINE_RE = re.compile(
-    r"(?:word\s*count|word\s*length)\s*[:\-]\s*\d",
-    re.IGNORECASE,
-)
 
 
 def _looks_like_body_prose(text: str) -> bool:
@@ -283,7 +329,7 @@ def _looks_like_body_prose(text: str) -> bool:
     t = text.strip()
     if not t:
         return False
-    if _STATED_COUNT_LINE_RE.search(t):
+    if looks_like_stated_line(t):
         return False   # "Word count: 1500" is a title-page line
     sentences = len(_SENTENCE_END_RE.findall(t))
     words = len(t.split())

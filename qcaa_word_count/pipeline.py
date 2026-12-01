@@ -372,7 +372,16 @@ def run(path: str, *, mode: str = "interactive",
 
     print()
     print(f"{bold('Loading:')} {cyan(path)}")
-    document = _prepare(path)
+    try:
+        document = _prepare(path)
+    except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+        # A non-zip "docx" (Word's ~$ lock file, a renamed .doc, a
+        # half-downloaded file) used to surface as a 60-line traceback
+        # and exit 1.
+        print(red(f"Couldn't read that .docx: {exc}"))
+        print(grey("  If Word is open, close the document (or pick the file "
+                   "without the ~$ prefix) and try again."))
+        return 2
 
     if load:
         stats = _load_saved_decisions(document, save_path, load, path)
@@ -393,6 +402,8 @@ def run(path: str, *, mode: str = "interactive",
         print(grey("  If that was a real cover page, exclude those blocks in "
                    "the Sections panel."))
     _print_region_debug(document)
+    for notice in getattr(document, "notices", []) or []:
+        print(grey(f"  ! {notice}"))
 
     # ---- Resolve decisions -----------------------------------------
     # In browser mode the document still needs a complete set of
@@ -489,7 +500,11 @@ def run(path: str, *, mode: str = "interactive",
             f"    or run with --review."
         ))
 
-    if save:
+    if save and load:
+        # With --no-load the document holds no manual decisions yet, so
+        # this write replaced the saved review with an empty one a few
+        # hundred milliseconds into the run. The post-session save below
+        # still writes, so a fresh session is unaffected.
         _save_or_warn(document, path, result["total"], save)
 
     print()

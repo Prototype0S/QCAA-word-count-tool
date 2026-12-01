@@ -1,9 +1,12 @@
 """Save and load decisions across runs.
 
-SAVE FORMAT
------------
+SAVE FORMAT (version 3; versions 1 and 2 still load)
+----------------------------------------------------
     {
-      "version": 2,
+      "version": 3,
+      "filename": "<basename of the .docx>",
+      "docx_mtime": <float>,
+      "total_at_save": <int>,
       "blocks": [
         {
           "text_hash": "<sha1[:16]>",
@@ -14,8 +17,9 @@ SAVE FORMAT
           "reason": "..."
         }, ...
       ],
-      "tables": [...],
-      "footnotes": [...],
+      "tables": [...],      # keyed by table hash + occurrence
+      "footnotes": [...],   # keyed by Footnote.uid ("footnote:1")
+      "spans": {...},       # per-word overrides, "block_index:char_start"
       "citations_manual": [...],
       "sections": [...]
     }
@@ -30,6 +34,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
+import threading
 from collections import defaultdict
 from pathlib import Path
 from typing import Optional
@@ -166,14 +172,33 @@ def save_decisions(document: Document, docx_path: str,
     return save_path
 
 
+_SAVE_LOCK = threading.Lock()
+
+
 def atomic_write_text(path: str, text: str) -> None:
-    """Write via a temp file + replace so an interrupted save can't
-    truncate the decisions file (a half-written JSON file loads as "no
-    saved decisions", losing the whole review)."""
+    """Write via a unique temp file + replace.
+
+    An interrupted save must not truncate the decisions file (a
+    half-written JSON file loads as "no saved decisions", losing the
+    whole review). The temp name is unique per write: two tabs, or the
+    page's sendBeacon on unload, can save at the same time, and a fixed
+    ``.tmp`` name let one writer replace the file while the other was
+    still writing to it.
+    """
     target = Path(path)
-    tmp = target.with_name(target.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, target)
+    with _SAVE_LOCK:
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(target.parent), prefix=target.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+            os.replace(tmp_name, target)
+        except BaseException:
+            try:
+                os.remove(tmp_name)
+            except OSError:
+                pass
+            raise
 
 
 def load_decisions(document: Document, load_path: str,
@@ -184,6 +209,8 @@ def load_decisions(document: Document, load_path: str,
     try:
         payload = json.loads(Path(load_path).read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return stats
+    if not isinstance(payload, dict):
         return stats
 
     version = payload.get("version")
@@ -277,7 +304,10 @@ def _load_v1_blocks(document: Document, payload: dict, stats: dict) -> None:
         if h not in blocks_by_hash:
             blocks_by_hash[h] = b
 
-    for saved in payload.get("blocks", []):
+    for saved in _saved_list(payload, "blocks"):
+        if not isinstance(saved, dict):
+            stats["skipped"] += 1
+            continue
         h = saved.get("text_hash")
         if not h or h not in blocks_by_hash:
             stats["skipped"] += 1
@@ -294,6 +324,26 @@ def _load_v1_blocks(document: Document, payload: dict, stats: dict) -> None:
         stats["restored"] += 1
 
 
+def _occurrence(value) -> int | None:
+    """A saved occurrence index, or None if the file holds nonsense.
+
+    A hand-edited or truncated file can carry a string, a bool or a
+    negative number. "occurrence": "0" used to raise TypeError and kill
+    the run; -1 silently restored the decision onto the *last*
+    duplicate instead of the intended block.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < 0:
+        return None
+    return value
+
+
+def _saved_list(payload: dict, key: str) -> list:
+    value = payload.get(key)
+    return value if isinstance(value, list) else []
+
+
 def _load_v2_blocks(document: Document, payload: dict, stats: dict) -> None:
     """New: match by (text_hash, region, occurrence)."""
     from collections import defaultdict
@@ -302,7 +352,10 @@ def _load_v2_blocks(document: Document, payload: dict, stats: dict) -> None:
         key = (_hash_text(b.text), b.region.value)
         blocks_by_key[key].append(b)
 
-    for saved in payload.get("blocks", []):
+    for saved in _saved_list(payload, "blocks"):
+        if not isinstance(saved, dict):
+            stats["skipped"] += 1
+            continue
         h = saved.get("text_hash")
         region = saved.get("region")
         if not h or not region:
@@ -310,8 +363,8 @@ def _load_v2_blocks(document: Document, payload: dict, stats: dict) -> None:
             continue
         key = (h, region)
         candidates = blocks_by_key.get(key, [])
-        occurrence = saved.get("occurrence", 0)
-        if occurrence >= len(candidates):
+        occurrence = _occurrence(saved.get("occurrence", 0))
+        if occurrence is None or occurrence >= len(candidates):
             stats["skipped"] += 1
             continue
         block = candidates[occurrence]
@@ -331,14 +384,17 @@ def _load_tables(document: Document, payload: dict, stats: dict) -> None:
     for t in document.tables:
         tables_by_hash[_table_hash(t)].append(t)
 
-    for saved in payload.get("tables", []):
+    for saved in _saved_list(payload, "tables"):
+        if not isinstance(saved, dict):
+            stats["skipped"] += 1
+            continue
         h = saved.get("text_hash")
         if not h or h not in tables_by_hash:
             stats["skipped"] += 1
             continue
         candidates = tables_by_hash[h]
-        occurrence = saved.get("occurrence", 0)
-        if not isinstance(occurrence, int) or occurrence >= len(candidates):
+        occurrence = _occurrence(saved.get("occurrence", 0))
+        if occurrence is None or occurrence >= len(candidates):
             stats["skipped"] += 1
             continue
         # Index by occurrence so two identical tables each get their own
@@ -359,14 +415,17 @@ def _load_tables(document: Document, payload: dict, stats: dict) -> None:
 
 def _load_footnotes(document: Document, payload: dict, stats: dict) -> None:
     fns_by_uid = {fn.uid: fn for fn in document.footnotes}
-    for saved in payload.get("footnotes", []):
+    for saved in _saved_list(payload, "footnotes"):
+        if not isinstance(saved, dict):
+            stats["skipped"] += 1
+            continue
         uid = saved.get("uid")
-        if not uid:
+        if not isinstance(uid, str):
             # Older saves stored only the bare id, which is ambiguous
             # between footnotes and endnotes; assume a footnote.
             kind = saved.get("kind") or "footnote"
             fid = saved.get("footnote_id")
-            uid = f"{kind}:{fid}" if fid else None
+            uid = f"{kind}:{fid}" if isinstance(fid, (int, str)) and fid else None
         if uid not in fns_by_uid:
             stats["skipped"] += 1
             continue

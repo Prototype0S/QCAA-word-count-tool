@@ -7,6 +7,7 @@ so behaviour can never drift between them.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from .model import Block, Decision, DecisionRecord, SpanType
 
@@ -98,11 +99,24 @@ def paragraph_text(para) -> tuple[str, int]:
     return _extract_text_from_element(para._element)
 
 
+# Word writes a text box inside <mc:AlternateContent>: a modern copy under
+# <mc:Choice> (wps:txbx) and a legacy copy under <mc:Fallback>
+# (v:textbox). Both contain the same w:txbxContent, so walking the
+# paragraph found every text box twice and counted its words twice.
+_MC_FALLBACK = (
+    "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+)
+
+
+def _is_inside_fallback(node) -> bool:
+    return any(parent.tag == _MC_FALLBACK for parent in node.iterancestors())
+
+
 def paragraph_text_boxes(para) -> list[tuple[str, int]]:
     from docx.oxml.ns import qn
     results: list[tuple[str, int]] = []
     for node in para._element.iter():
-        if node.tag == qn("w:txbxContent"):
+        if node.tag == qn("w:txbxContent") and not _is_inside_fallback(node):
             text, math_count = _extract_text_from_element(
                 node, skip_text_boxes=False,
             )
@@ -123,22 +137,57 @@ def paragraph_is_list_item(para) -> bool:
 
 
 def cell_text(cell) -> tuple[str, int]:
-    """Text of a table cell, including any text box drawn inside it.
+    """Text of a table cell, including text boxes and nested tables.
 
     Text boxes in a *paragraph* become their own blocks, but a text box
     inside a table cell used to be dropped entirely: the cell's own text
     walk skips ``w:txbxContent`` and nothing else looked at it.
+
+    A table nested inside a cell is not ingested as its own ``Table``
+    (that would break the body ordering), so its words are folded into
+    the parent cell here. Without this the inner table's text vanished.
     """
     parts: list[str] = []
     total_math = 0
-    for para in cell.paragraphs:
-        t, m = paragraph_text(para)
-        parts.append(t)
-        total_math += m
-        for box_text, box_math in paragraph_text_boxes(para):
-            parts.append(box_text)
-            total_math += box_math
-    return "\n".join(parts), total_math
+    for part_text, part_math in _cell_parts(cell, depth=0):
+        parts.append(part_text)
+        total_math += part_math
+    return "\n".join(p for p in parts if p), total_math
+
+
+def _cell_parts(cell, *, depth: int) -> list[tuple[str, int]]:
+    """Paragraph and nested-table text for one cell, in document order."""
+    if depth > 6:  # a table nested in itself; stop rather than recurse
+        return []
+    results: list[tuple[str, int]] = []
+    try:
+        items = list(cell.iter_inner_content())
+    except AttributeError:  # python-docx < 1.1
+        items = list(cell.paragraphs)
+
+    for item in items:
+        if hasattr(item, "rows"):
+            # A nested table (Tables have ``rows``; Paragraphs do not —
+            # testing for ``paragraphs`` matched a Table too, because a
+            # Table's ``_element`` walk returns all of its cell text at
+            # once, gluing "Inner one" to "Inner two").
+            seen: list = []
+            for row in item.rows:
+                for nested in row.cells:
+                    tc = nested._tc
+                    if any(tc is prior for prior in seen):
+                        continue
+                    seen.append(tc)
+                    for text, math_count in _cell_parts(nested, depth=depth + 1):
+                        if text.strip() or math_count:
+                            results.append((text, math_count))
+            continue
+
+        text, math_count = paragraph_text(item)
+        results.append((text, math_count))
+        for box_text, box_math in paragraph_text_boxes(item):
+            results.append((box_text, box_math))
+    return results
 
 
 def heading_level_from_style(style_name: str | None) -> int | None:
@@ -199,9 +248,11 @@ MATH_SYMBOLS = EQUATION_CHARS | {"→", "←", "⇒", "⇔", "∈", "∉", "∪"
 _TEMPERATURE_UNITS = frozenset({
     "°C", "°F",           # two-codepoint form (common)
     "℃", "℉",            # single-codepoint compatibility form
-    "C", "F",             # bare letter (only counts when preceded by a
-                          # standalone degree; see classify_span)
 })
+# A bare "C"/"F" used to be treated as a temperature unit, so "Section C"
+# and a variable C in a formula were reported as "temperature unit
+# (counted)". Only a degree-marked unit counts as a temperature now; the
+# bare letters still count, as ordinary words.
 
 
 def _is_temperature_unit(tok: str) -> bool:
@@ -247,9 +298,12 @@ def is_url_token(tok: str) -> bool:
 # number+unit token is a real measurement (5kg, 30m) or an ambiguous
 # identifier (2020a). Note: the degree symbol is optional and can be
 # the single-codepoint "℃"/"℉" form.
+_SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+
 _NUMBER_UNIT_RE = re.compile(
     r"^-?(\d+(?:\.\d+)?)"
-    r"(°?[a-zA-ZµμΩω][a-zA-Z0-9/%\^Ωω]*"
+    r"(°?[a-zA-ZµμΩω][a-zA-Z0-9/%\^Ωω" + _SUPERSCRIPTS + r"]*"
+    r"|°"
     r"|[℃℉])$"
 )
 
@@ -309,14 +363,26 @@ def _is_measurement(tok: str) -> bool:
     if not m:
         return False
     unit_suffix = m.group(2)
-    if unit_suffix in ("℃", "℉"):
+    if unit_suffix in ("℃", "℉", "°"):
         return True
     if f"°{unit_suffix}" in ("°C", "°F"):
         return True
-    return bool(_UNIT_ONLY_RE.match(unit_suffix))
+    # "5m²" / "5s⁻¹": the superscript is part of the unit, not of its
+    # name, so compare the base symbol against the unit list.
+    base = unit_suffix.rstrip(_SUPERSCRIPTS)
+    return bool(_UNIT_ONLY_RE.match(base))
 
 
 def is_unit_token(tok: str) -> bool:
+    # Single letters are only a unit next to a number ("5 m"); on their
+    # own they are words ("a", "in", "C") and must not be reported to
+    # the student as "unit of measurement".
+    if len(tok) < 2:
+        return False
+    # "in" is an inch only after a number; as a standalone token it is
+    # the preposition and appears in nearly every paragraph.
+    if tok.lower() == "in":
+        return False
     return bool(_UNIT_ONLY_RE.match(tok))
 
 
@@ -398,6 +464,19 @@ def _strip_trailing_punct(tok: str) -> str:
     return stripped
 
 
+# Full-width ASCII (pasted from Chinese/Japanese IMEs or some PDFs) and
+# the Latin ligatures. NFKC is applied only when one of these appears:
+# normalising everything would also turn "²" and "℃" into "2" and "°C",
+# which the measurement rules already handle deliberately.
+_NORMALISE_CHARS_RE = re.compile("[\uFF01-\uFF5E\uFB00-\uFB06]")
+
+
+def _normalise_for_match(tok: str) -> str:
+    if _NORMALISE_CHARS_RE.search(tok):
+        return unicodedata.normalize("NFKC", tok)
+    return tok
+
+
 def classify_span(
     tok: str,
     *,
@@ -426,7 +505,7 @@ def classify_span(
     stripped = _strip_trailing_punct(tok)
     # If the token is entirely punctuation, don't use the stripped form
     # (there's nothing left to classify). Fall through to the original.
-    match_tok = stripped or tok
+    match_tok = _normalise_for_match(stripped or tok)
 
     # URLs are not words, not equations, not symbols. Exclude them
     # explicitly so the tooltip reason is honest.
@@ -479,10 +558,14 @@ def classify_span(
         )
 
     if equation_heavy and _is_single_letter_variable(match_tok):
-        return SpanType.EQUATION, _rec(
-            Decision.EXCLUDE, "I-VARIABLE", 0.75,
-            "single-letter variable inside equation-heavy text",
-        )
+        # "a" is the English article far more often than a variable:
+        # "…13, a range of 8" lost the word in every number-heavy
+        # paragraph.
+        if match_tok.lower() != "a":
+            return SpanType.EQUATION, _rec(
+                Decision.EXCLUDE, "I-VARIABLE", 0.75,
+                "single-letter variable inside equation-heavy text",
+            )
 
     if equation_heavy and _contains_bracket(match_tok):
         inner = match_tok.strip("()[]{}")
@@ -517,6 +600,56 @@ def classify_span(
 # Block-level span application
 # ---------------------------------------------------------------------------
 
+def explain_token(tok: str, *,
+                  equation_heavy: bool = False) -> list[tuple[str, bool, str]]:
+    """Run the classifier's checks in order and report what matched.
+
+    Backs ``--why TOKEN``. The order below must mirror ``classify_span``;
+    ``test_explain_matches_classify`` pins the two together.
+    """
+    stripped = _strip_trailing_punct(tok)
+    match_tok = stripped or tok
+    steps: list[tuple[str, bool, str]] = [
+        ("URL", is_url_token(match_tok), "URLs are excluded"),
+        ("temperature unit", _is_temperature_unit(match_tok),
+         "temperature units count"),
+        ("number + unit", is_number_unit_token(match_tok),
+         "measurements count, other number+suffix tokens are numbers"),
+        ("equation", is_equation_token(match_tok), "equations are excluded"),
+        ("symbol", is_symbol_token(tok), "symbols are excluded"),
+        ("number", is_numeric_token(match_tok), "numbers are excluded"),
+        ("single-letter variable", equation_heavy
+         and _is_single_letter_variable(match_tok)
+         and match_tok.lower() != "a",
+         "only inside equation-heavy text"),
+        ("bracketed equation fragment",
+         equation_heavy and _contains_bracket(match_tok),
+         "only inside equation-heavy text"),
+        ("unit", is_unit_token(match_tok), "units count"),
+        ("criterion label", bool(re.fullmatch(r"[A-Z]{1,3}\d{1,2}", match_tok)),
+         "labels count"),
+    ]
+    return steps
+
+
+def explain_line(tok: str) -> str:
+    """Human-readable explanation of one token, for ``--why``."""
+    span_type, record = classify_span(tok)
+    lines = [f"{tok!r} -> {span_type.value} / {record.rule_id} / "
+             f"{record.decision.value}  ({record.reason})", ""]
+    fired = False
+    for name, matched, note in explain_token(tok):
+        if matched and not fired:
+            lines.append(f"  [MATCH] {name} — {note}")
+            fired = True
+        else:
+            lines.append(f"  [     ] {name}"
+                         + (f" — {note}" if matched else ""))
+    if not fired:
+        lines.append("  [MATCH] ordinary word — counts")
+    return "\n".join(lines)
+
+
 def apply_span_decisions_for_block(block: Block) -> None:
     """Classify every span in ``block`` based on its ``region_record``.
 
@@ -527,9 +660,15 @@ def apply_span_decisions_for_block(block: Block) -> None:
     will reclassify auto-decided spans but leave any user toggles alone.
     """
     if block.region_record.decision == Decision.EXCLUDE:
+        # Classify anyway (and keep the span type) so the page can say
+        # how many words a section holds if the student counts it; only
+        # the decision is overridden by the region.
+        equation_heavy = is_equation_heavy_block(block)
         for span in block.spans:
             if span.decision_record.source == "manual":
                 continue
+            span.span_type, _ = classify_span(
+                span.text, equation_heavy=equation_heavy)
             span.decision_record = DecisionRecord(
                 decision=Decision.EXCLUDE,
                 rule_id="R-REGION",

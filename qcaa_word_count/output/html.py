@@ -43,9 +43,21 @@ def _template() -> str:
 
 
 def _fill(template: str, values: dict[str, str]) -> str:
-    for key, value in values.items():
-        template = template.replace("{{" + key + "}}", value)
-    return template
+    """Substitute ``{{key}}`` placeholders in a single pass.
+
+    Replacing key-by-key rescaned the text after each insertion, so a
+    placeholder that appeared *inside the student's document* (a heading
+    or body word "{{summary_json}}") was substituted with the raw value
+    after it had already been escaped — which injected HTML and made the
+    word disappear from the page.
+    """
+    pattern = re.compile(r"\{\{(\w+)\}\}")
+
+    def replace(match: re.Match) -> str:
+        key = match.group(1)
+        return values.get(key, match.group(0))
+
+    return pattern.sub(replace, template)
 
 
 # ---------------------------------------------------------------------------
@@ -213,10 +225,34 @@ def _block_html(block: Block, citation_ranges=None) -> str:
     return (
         f'<div class="block-row" data-block-index="{block.block_index}" '
         f'data-block-decision="{block.region_record.decision.value}" '
+        f'data-words="{_countable_words(block)}" '
         f'data-region="{block.region.value}">'
         f'{chip}'
         f'<p class="block-text">{inner}</p>'
         f'</div>'
+    )
+
+
+def _table_evidence_html(table) -> str:
+    """The ratios behind a table's suggestion, e.g. "prose 60% · numbers 10%".
+
+    "AMBIGUOUS" on its own told the student nothing about why.
+    """
+    evidence = getattr(table, "evidence", None)
+    if not evidence:
+        return ""
+    prose = float(evidence.get("prose", 0.0)) * 100
+    numeric = float(evidence.get("numeric", 0.0)) * 100
+    operators = float(evidence.get("operators", 0.0)) * 100
+    text = (f'prose {prose:.0f}% · numbers {numeric:.0f}% · '
+            f'operators {operators:.0f}%')
+    if not (prose or numeric or operators):
+        return ""
+    return (
+        f'<span class="table-evidence" '
+        f'title="Share of cells that read as prose, cells that are '
+        f'numeric, and cells containing calculation operators.">'
+        f'{html.escape(text)}</span>'
     )
 
 
@@ -288,6 +324,7 @@ def _table_html(table) -> str:
         f'(Ctrl+click to toggle)</span>'
         f'</span>'
         f'<span class="badge {answer_badge}"> {answer_label}</span>'
+        f'{_table_evidence_html(table)}'
         f'<span class="table-choices">'
         f'<button type="button" class="chip-btn" '
         f'data-table-index="{table.table_index}" '
@@ -485,13 +522,34 @@ def build_analysis_fragments(document: Document, result: dict) -> dict[str, str]
         "sections": _sections_html(document),
         "footnotes": _footnotes_html(document),
         "citations": _citations_html(document),
+        "notices": _notices_html(document),
         "summary": _build_summary_text(document, result),
     }
 
 
+def _notices_html(document: Document) -> str:
+    """Content found in the .docx but not counted, with the reason."""
+    notices = list(getattr(document, "notices", []) or [])
+    if not notices:
+        return ""
+    items = "".join(f"<li>{html.escape(n)}</li>" for n in notices)
+    return (
+        "<div class='panel'><h2>Not counted "
+        "<span class='badge badge-warn'>in the file</span></h2>"
+        "<p class='panel-help'>These parts of the document contain text "
+        "that this count ignores.</p>"
+        f"<ul class='decision-list'>{items}</ul></div>"
+    )
+
+
 def _reading_minutes(result: dict) -> int:
-    """Reading time at 200 words per minute."""
-    return max(1, round(result["total"] / 200))
+    """Reading time at 200 words per minute.
+
+    Half-up rounding, matching the page's Math.round: Python's round()
+    is banker's rounding, so 500 words gave 2 minutes here and 3 in the
+    browser.
+    """
+    return max(1, int(result["total"] / 200 + 0.5))
 
 
 def _banner_html(result: dict) -> str:
@@ -574,9 +632,16 @@ def _tables_breakdown_html(result: dict) -> str:
             "headers_only": "headers only",
             "unresolved": "unresolved",
         }.get(t["answer"], t["answer"])
+        evidence = t.get("evidence") or {}
+        why = ""
+        if evidence:
+            why = (f' <span class="table-evidence">prose '
+                   f'{evidence.get("prose", 0) * 100:.0f}% · numbers '
+                   f'{evidence.get("numeric", 0) * 100:.0f}% · operators '
+                   f'{evidence.get("operators", 0) * 100:.0f}%</span>')
         rows.append(
             f'<tr><td>Table {t["index"]}</td>'
-            f'<td>{html.escape(t["suggestion"])}</td>'
+            f'<td>{html.escape(t["suggestion"])}{why}</td>'
             f'<td class="{chosen_class}">{html.escape(answer_label)}</td>'
             f'<td>{t["counted"]}</td>'
             f'<td>{t["excluded"]}</td></tr>'
@@ -616,6 +681,25 @@ _REGION_LABELS = {
 }
 
 
+def _countable_words(block) -> int:
+    """Words in a block that would count if its region were counted.
+
+    Spans in an excluded region carry an R-REGION exclude record, so
+    "how many words is this section" cannot be read from the decisions;
+    it comes from each span's own classification (numbers, symbols and
+    citations still do not count).
+    """
+    count = 0
+    for span in block.spans:
+        dec = span.decision_record
+        if dec.decision.value == "count":
+            count += 1
+        elif (dec.rule_id == "R-REGION"
+              and span.span_type.value in ("word", "unit", "abbreviation")):
+            count += 1
+    return count
+
+
 def _sections_html(document: Document) -> str:
     runs: list[dict] = []
     prev_region = None
@@ -632,13 +716,13 @@ def _sections_html(document: Document) -> str:
                 and block.block_index == prev_index + 1):
             run = runs[-1]
             run["blocks"].append(block.block_index)
-            run["words"] += len(block.spans)
+            run["words"] += _countable_words(block)
         else:
             runs.append({
                 "region": block.region,
                 "decision": decision,
                 "blocks": [block.block_index],
-                "words": len(block.spans),
+                "words": _countable_words(block),
             })
         prev_region = block.region
         prev_decision = decision
@@ -654,6 +738,7 @@ def _sections_html(document: Document) -> str:
         blocks_attr = ",".join(str(i) for i in run["blocks"])
         rows.append(
             f'<li class="decision-row" data-region-blocks="{blocks_attr}" '
+            f'data-words="{run["words"]}" '
             f'data-original-decision="{run["decision"]}">'
             f'<span class="decision-name">{html.escape(label)}'
             f'<span class="muted"> — {len(run["blocks"])} block(s), '
@@ -787,6 +872,7 @@ def build_html_preview(document: Document, result: dict,
         "statistics_html": fragments["statistics"],
         "body_html": body_html,
         "additional_panels": fragments["tables"],
+        "notices_html": fragments["notices"],
         "sections_html": fragments["sections"],
         "footnotes_html": fragments["footnotes"],
         "citations_html": fragments["citations"],

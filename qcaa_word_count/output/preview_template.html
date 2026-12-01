@@ -529,6 +529,7 @@ summary { cursor:pointer; color:var(--cyan); font-weight:500; }
 .chip-label { font-weight: 600; color: var(--cyan); }
 .chip-state { color: var(--grey); }
 .table-choices { display: inline-flex; gap: .35rem; margin-left: .6rem; }
+.table-evidence { font-size: .72rem; color: var(--grey); margin-left: .5rem; }
 .sync-status { align-self: center; font-size: .8rem; color: var(--grey); }
 .sync-status.saved { color: var(--green); }
 .sync-status.error { color: var(--red); }
@@ -695,6 +696,8 @@ body.offline #sync-status { opacity: .75; }
 
 <div id="tables-slot">{{additional_panels}}</div>
 
+<div id="notices-slot">{{notices_html}}</div>
+
 <details>
 <summary>Notes on how this was produced</summary>
 <p>Green text counts. Red text was excluded (numbers, symbols, equations). Magenta text was excluded as a citation. Yellow text was flagged and left undecided. Grey text is from an excluded region. Cyan text is a heading.</p>
@@ -786,8 +789,14 @@ const SERVER_TOKEN = {{server_token}};
   // Original class for a span, derived from its server-side decision.
   // Used to restore after undo of an override.
   function originalClass(el) {
-    const dec = el.getAttribute('data-decision');
-    const rule = el.getAttribute('data-rule') || '';
+    // data-orig-* is the snapshot taken at load; data-decision/rule are
+    // rewritten when the word is toggled, so reading them here made
+    // "undo" restore the toggled class instead of the original one.
+    const dec = el.getAttribute('data-orig-decision') ||
+                el.getAttribute('data-decision');
+    const rule = el.getAttribute('data-orig-rule') ||
+                 el.getAttribute('data-rule') || '';
+    if (el.hasAttribute('data-region') && dec !== 'count') return 'region-ex';
     if (dec === 'count') {
       return (rule === 'I-UNIT' || rule === 'I-MEASUREMENT') ? 'unit' : 'count';
     }
@@ -801,7 +810,9 @@ const SERVER_TOKEN = {{server_token}};
   // an excluded section keep their grey styling.
   function restoreClass(el) {
     if (el.hasAttribute('data-region')) {
-      return el.getAttribute('data-decision') === 'count' ? 'count' : 'region-ex';
+      const dec = el.getAttribute('data-orig-decision') ||
+                  el.getAttribute('data-decision');
+      return dec === 'count' ? 'count' : 'region-ex';
     }
     return originalClass(el);
   }
@@ -1072,7 +1083,8 @@ const SERVER_TOKEN = {{server_token}};
   function applySpanState(id, state) {
     const el = spanById(id);
     if (!el) return;
-    el.classList.remove('count', 'exclude', 'citation', 'unit', 'flag');
+    el.classList.remove('count', 'exclude', 'citation', 'unit', 'flag',
+                        'region-ex');
     if (state === null) {
       overrides.delete(id);
       el.classList.add(originalClass(el));
@@ -1083,7 +1095,32 @@ const SERVER_TOKEN = {{server_token}};
       overrides.set(id, 'exclude');
       el.classList.add('exclude');
     }
+    // Keep the tooltip honest: it reads these attributes, which used to
+    // still say "ordinary word / count" after the word was excluded.
+    if (state === null) {
+      el.dataset.decision = el.getAttribute('data-orig-decision') || '';
+      el.dataset.rule = el.getAttribute('data-orig-rule') || '';
+      el.dataset.reason = el.getAttribute('data-orig-reason') || '';
+    } else if (state === 'count') {
+      el.dataset.decision = 'count';
+      el.dataset.rule = 'I-USER-OVERRIDE';
+      el.dataset.reason = 'Counted by you';
+    } else if (state === 'exclude') {
+      el.dataset.decision = 'exclude';
+      el.dataset.rule = 'I-USER-OVERRIDE';
+      el.dataset.reason = 'Excluded by you';
+    }
   }
+
+  // Snapshot each span's original attributes so undoing a toggle can
+  // restore them.
+  (function rememberSpanMeta() {
+    for (const el of document.querySelectorAll('span[data-span-id]')) {
+      el.setAttribute('data-orig-decision', el.getAttribute('data-decision') || '');
+      el.setAttribute('data-orig-rule', el.getAttribute('data-rule') || '');
+      el.setAttribute('data-orig-reason', el.getAttribute('data-reason') || '');
+    }
+  })();
 
   // Apply a table's override state. `state` = 'count_all' | 'exclude_all' |
   // 'headers_only' | null.
@@ -1120,31 +1157,61 @@ const SERVER_TOKEN = {{server_token}};
   // Record a batch of changes and apply them. Each change is:
   //   { kind: 'span', id, after: 'count'|'exclude' }
   //   { kind: 'table', id: <tableIndex>, after: 'count_all'|'exclude_all' }
+  //   { kind: 'block', id: <blockIndex>, after: 'count'|'exclude' }
+  //   { kind: 'footnote', id: <uid>, after: 'count'|'exclude' }
+  //   { kind: 'citation', id: <text>, after: true|false }
+  // Section, footnote and citation controls used to bypass this, so
+  // Ctrl+Z silently did nothing after using them.
+  function changeBefore(kind, id) {
+    if (kind === 'span') return overrides.has(id) ? overrides.get(id) : null;
+    if (kind === 'table') return tableOverrides.has(id) ? tableOverrides.get(id) : null;
+    if (kind === 'block') return blockOverrides.has(id) ? blockOverrides.get(id) : null;
+    if (kind === 'footnote') return footnoteOverrides.has(id) ? footnoteOverrides.get(id) : null;
+    if (kind === 'citation') return citationsCounted.has(id);
+    return null;
+  }
+
+  function applyChange(kind, id, after) {
+    if (kind === 'span') { applySpanState(id, after); return; }
+    if (kind === 'table') { applyTableState(id, after); return; }
+    if (kind === 'block') {
+      if (after === null) blockOverrides.delete(String(id));
+      else blockOverrides.set(String(id), after);
+      const row = findRow('data-block-index', id);
+      const original = row
+        ? (row.getAttribute('data-original-decision') ||
+           row.getAttribute('data-block-decision') || 'exclude')
+        : 'exclude';
+      applyBlockChoiceDom(id, after === null ? original : after);
+      refreshRegionLabels();
+      return;
+    }
+    if (kind === 'footnote') {
+      if (after === null) footnoteOverrides.delete(String(id));
+      else footnoteOverrides.set(String(id), after);
+      applyFootnoteChoiceDom(id, after === null ? 'count' : after);
+      return;
+    }
+    if (kind === 'citation') {
+      if (after) citationsCounted.add(id);
+      else citationsCounted.delete(id);
+      applyCitationDom(id, !!after);
+    }
+  }
+
   function recordAndApply(changes) {
     if (!changes || changes.length === 0) return;
     const annotated = [];
     for (const c of changes) {
-      if (c.kind === 'span') {
-        annotated.push({
-          kind: 'span',
-          id: c.id,
-          before: overrides.has(c.id) ? overrides.get(c.id) : null,
-          after: c.after,
-        });
-      } else if (c.kind === 'table') {
-        annotated.push({
-          kind: 'table',
-          id: c.id,
-          before: tableOverrides.has(c.id) ? tableOverrides.get(c.id) : null,
-          after: c.after,
-        });
-      }
+      annotated.push({
+        kind: c.kind,
+        id: c.id,
+        before: changeBefore(c.kind, c.id),
+        after: c.after,
+      });
     }
     // Apply 'after'
-    for (const c of annotated) {
-      if (c.kind === 'span') applySpanState(c.id, c.after);
-      else applyTableState(c.id, c.after);
-    }
+    for (const c of annotated) applyChange(c.kind, c.id, c.after);
     history.push({ changes: annotated });
     redoStack.length = 0;
     updateUndoRedoButtons();
@@ -1159,8 +1226,7 @@ const SERVER_TOKEN = {{server_token}};
     const action = history.pop();
     for (let i = action.changes.length - 1; i >= 0; i--) {
       const c = action.changes[i];
-      if (c.kind === 'span') applySpanState(c.id, c.before);
-      else applyTableState(c.id, c.before);
+      applyChange(c.kind, c.id, c.before);
     }
     redoStack.push(action);
     loadedFromPrevious = 0;
@@ -1173,10 +1239,7 @@ const SERVER_TOKEN = {{server_token}};
   function redo() {
     if (redoStack.length === 0) return;
     const action = redoStack.pop();
-    for (const c of action.changes) {
-      if (c.kind === 'span') applySpanState(c.id, c.after);
-      else applyTableState(c.id, c.after);
-    }
+    for (const c of action.changes) applyChange(c.kind, c.id, c.after);
     history.push(action);
     loadedFromPrevious = 0;
     persist();
@@ -1385,6 +1448,7 @@ const SERVER_TOKEN = {{server_token}};
     footnotes: 'footnotes-slot',
     citations: 'citations-slot',
     tables: 'tables-slot',
+    notices: 'notices-slot',
   };
   let summaryText = SUMMARY_JSON;
 
@@ -1456,7 +1520,50 @@ const SERVER_TOKEN = {{server_token}};
         else if (decision === 'exclude' && wasCounted) delta += 1;
       }
     }
+    // Sections, footnotes and citations: the offline page used to ignore
+    // these, so their controls recoloured the text but never moved the
+    // headline number.
+    for (const [index, choice] of blockOverrides.entries()) {
+      const row = blockRowFor(index);
+      if (!row) continue;
+      const words = Number(row.getAttribute('data-words') || 0);
+      if (!words) continue;
+      const original = row.getAttribute('data-original-decision') ||
+                       row.getAttribute('data-block-decision') || 'exclude';
+      if (choice === 'count' && original !== 'count') delta += words;
+      else if (choice === 'exclude' && original === 'count') delta -= words;
+    }
+    for (const [id, choice] of footnoteOverrides.entries()) {
+      const row = findRow('data-footnote-id', id);
+      if (!row) continue;
+      const words = Number(row.getAttribute('data-words') || 0);
+      const original = row.getAttribute('data-original-decision');
+      if (choice === 'count' && original !== 'count') delta += words;
+      else if (choice === 'exclude' && original === 'count') delta -= words;
+    }
+    for (const text of citationsCounted) {
+      const row = citationRowFor(text);
+      if (!row) continue;
+      delta += Number(row.getAttribute('data-words') || 0);
+    }
     return ORIGINAL_TOTAL + delta;
+  }
+
+  // The element that carries a block's word count: its capture strip row
+  // if it is inside a section run, otherwise the block row itself.
+  function blockRowFor(index) {
+    const key = String(index);
+    for (const row of document.querySelectorAll('[data-region-blocks]')) {
+      if (row.getAttribute('data-region-blocks').split(',').includes(key)) return row;
+    }
+    return findRow('data-block-index', key);
+  }
+
+  function citationRowFor(text) {
+    for (const el of document.querySelectorAll('li.decision-row[data-citation]')) {
+      if (el.getAttribute('data-citation') === text) return el;
+    }
+    return null;
   }
 
   function updateTotal() {
@@ -1698,8 +1805,11 @@ const SERVER_TOKEN = {{server_token}};
       e.preventDefault();
       const row = blockBtn.closest('.block-row');
       if (!row) return;
-      setBlockChoice(row.getAttribute('data-block-index'),
-                     blockBtn.getAttribute('data-block-choice'));
+      recordAndApply([{
+        kind: 'block',
+        id: row.getAttribute('data-block-index'),
+        after: blockBtn.getAttribute('data-block-choice'),
+      }]);
       return;
     }
 
@@ -1710,14 +1820,9 @@ const SERVER_TOKEN = {{server_token}};
       const row = regionBtn.closest('[data-region-blocks]');
       if (!row) return;
       const choice = regionBtn.getAttribute('data-region-choice');
-      for (const index of row.getAttribute('data-region-blocks').split(',')) {
-        blockOverrides.set(String(index), choice);
-        applyBlockChoiceDom(index, choice);
-      }
-      refreshRegionLabels();
-      persist();
-      updateTotal();
-      requestApply();
+      const changes = row.getAttribute('data-region-blocks').split(',')
+        .map((index) => ({ kind: 'block', id: index, after: choice }));
+      recordAndApply(changes);
       return;
     }
 
@@ -1727,8 +1832,11 @@ const SERVER_TOKEN = {{server_token}};
       e.preventDefault();
       const row = footnoteBtn.closest('[data-footnote-id]');
       if (!row) return;
-      setFootnoteChoice(row.getAttribute('data-footnote-id'),
-                        footnoteBtn.getAttribute('data-footnote-choice'));
+      recordAndApply([{
+        kind: 'footnote',
+        id: row.getAttribute('data-footnote-id'),
+        after: footnoteBtn.getAttribute('data-footnote-choice'),
+      }]);
       return;
     }
 
@@ -1739,7 +1847,11 @@ const SERVER_TOKEN = {{server_token}};
       const row = citationBtn.closest('[data-citation]');
       if (!row) return;
       const text = row.getAttribute('data-citation');
-      setCitationCounted(text, !citationsCounted.has(text));
+      recordAndApply([{
+        kind: 'citation',
+        id: text,
+        after: !citationsCounted.has(text),
+      }]);
       return;
     }
 

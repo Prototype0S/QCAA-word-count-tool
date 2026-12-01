@@ -134,6 +134,32 @@ APA_PATTERNS: list[tuple[str, re.Pattern]] = [
         r"\s+\(n\.?\s*d\.?"
         r"(?:\s*,\s*pp?\.?\s*\d+(?:\s*[-\u2013]\s*\d+)?)?\)"
     )),
+    # Locators other than pages, and no comma before the locator:
+    # "(Smith, 2020 p. 12)", "(Smith, 2020, para. 4)",
+    # "(Smith & Jones 2020, para. 3)". Very common in student reports.
+    ("locator", re.compile(
+        r"\(\s*[A-Z][A-Za-z'’\-]+"
+        r"(?:\s*,\s*[A-Z][A-Za-z'’\-]+)*"
+        r"(?:\s*,?\s*(?:&|and)\s+[A-Z][A-Za-z'’\-]+)?"
+        r"(?:\s+et\s+al\.?)?"
+        r"\s*,?\s*(?:19|20)\d{2}[a-z]?"
+        r"\s*,?\s*(?:pp?|paras?|figs?|secs?|ch|chap)\.?\s*"
+        r"(?:\d+|[ivxlc]+)"
+        r"(?:\s*[-\u2013]\s*(?:\d+|[ivxlc]+))?"
+        r"\s*\)"
+    )),
+    # "et al." without the comma before the year: "(Smith et al. 2020)".
+    ("et-al-loose", re.compile(
+        r"\(\s*[A-Z][A-Za-z'’\-]+\s+et\s+al\.?\s*,?\s*(?:19|20)\d{2}[a-z]?"
+        r"(?:\s*,?\s*(?:pp?|paras?|figs?|secs?|ch|chap)\.?\s*\d+)?"
+        r"\s*\)"
+    )),
+    # Lowercase name particles: "(van der Berg, 2020)", "(de Vries, 2019)".
+    ("name-particle", re.compile(
+        r"\(\s*(?:(?:van|von|de|der|den|da|di|del|du|la|le)\s+){1,3}"
+        r"[A-Z][A-Za-z'’\-]+(?:\s*,\s*(?:19|20)\d{2}[a-z]?)?"
+        r"\s*\)"
+    )),
 ]
 
 

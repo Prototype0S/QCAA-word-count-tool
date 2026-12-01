@@ -80,7 +80,13 @@ class _Handler(BaseHTTPRequestHandler):
             given = (query.get("token") or [""])[0]
         if not given and isinstance(payload, dict):
             given = str(payload.get("_token") or "")
-        return secrets.compare_digest(given, expected)
+        # compare_digest(str, str) raises TypeError for non-ASCII text,
+        # which killed the request thread and dropped the connection
+        # without a reply. Compare bytes instead.
+        return secrets.compare_digest(
+            given.encode("utf-8", "surrogatepass"),
+            expected.encode("utf-8", "surrogatepass"),
+        )
 
     # -- routes ------------------------------------------------------
     def do_GET(self):  # noqa: N802 - stdlib signature
@@ -108,8 +114,10 @@ class _Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        if length > MAX_BODY_BYTES:
-            self._send_json(413, {"ok": False, "error": "payload too large"})
+        if length < 0 or length > MAX_BODY_BYTES:
+            # A negative Content-Length used to pass the size check and
+            # then block the worker forever in rfile.read(-1).
+            self._send_json(400, {"ok": False, "error": "bad content length"})
             return
 
         raw = self.rfile.read(length) if length else b"{}"

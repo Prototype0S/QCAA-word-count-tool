@@ -170,6 +170,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--report", choices=["json", "csv"],
                         help="Export a full decision log")
     parser.add_argument("--report-path", help="Path for the decision log")
+    parser.add_argument("--why", metavar="TOKEN",
+                        help="Explain how one token is classified and exit")
     parser.add_argument("--apply-overrides",
                         help="Path to qcaa_overrides.json from the HTML preview")
     # Info / meta
@@ -227,6 +229,14 @@ def main(argv: list[str] | None = None) -> int:
         print(QCAA_RULES_TEXT)
         return 0
 
+    if args.why:
+        from .helpers import explain_line
+
+        print()
+        print(explain_line(args.why))
+        print()
+        return 0
+
     if args.tutorial:
         run_tutorial_if_first_time(force=True)
         return 0
@@ -261,6 +271,15 @@ def main(argv: list[str] | None = None) -> int:
         if chosen is None:
             return 0
         mode = chosen
+
+    # These modes return before the export step, so asking for a report
+    # silently produced no file. Refuse instead of ignoring the flag.
+    if args.report and mode in ("summary", "preview") and not args.serve:
+        parser.error(f"--report has no effect with --{mode} "
+                     f"and --no-serve; run --check, --review or "
+                     f"--include-all instead")
+    if args.report_path and not args.report:
+        parser.error("--report-path needs --report json (or csv)")
 
     return run(
         path,

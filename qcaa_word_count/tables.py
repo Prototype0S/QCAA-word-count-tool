@@ -43,7 +43,23 @@ def classify_table(table: Table) -> tuple[TableClass, float]:
                 numeric_tokens += 1
 
     if total_cells == 0 or total_tokens == 0:
+        table.evidence = {"cells": total_cells, "prose": 0.0,
+                          "numeric": 0.0, "operators": 0.0}
         return TableClass.AMBIGUOUS, 0.0
+
+    prose_ratio = prose_cells / total_cells
+    operator_ratio = operator_cells / total_cells
+    numeric_ratio = numeric_tokens / total_tokens
+    equation_char_boost = min(total_equation_chars / 10.0, 0.5)
+
+    # Kept so the review page can show *why* a table was suggested, not
+    # just the answer.
+    table.evidence = {
+        "cells": total_cells,
+        "prose": prose_ratio,
+        "numeric": numeric_ratio,
+        "operators": operator_ratio,
+    }
 
     prose_ratio = prose_cells / total_cells
     operator_ratio = operator_cells / total_cells

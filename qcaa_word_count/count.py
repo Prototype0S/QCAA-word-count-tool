@@ -104,6 +104,8 @@ def count_words(document: Document) -> dict:
         table_summary.append({
             "index": table.table_index + 1,
             "suggestion": table.suggestion.value,
+            "confidence": round(table.suggestion_confidence, 3),
+            "evidence": dict(getattr(table, "evidence", {}) or {}),
             "answer": answer_label,
             "counted": counted,
             "excluded": excluded,

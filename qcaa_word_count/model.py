@@ -188,6 +188,9 @@ class Table:
 
     suggestion: TableClass = TableClass.AMBIGUOUS
     suggestion_confidence: float = 0.0
+    # Ratios behind the suggestion (prose / numeric / operators), shown
+    # in the review page so the classification is not a black box.
+    evidence: dict = field(default_factory=dict)
 
     answer: Optional[TableAnswer] = None
     answer_record: DecisionRecord = field(default_factory=DecisionRecord)
@@ -245,6 +248,10 @@ class Document:
     text_boxes: list[Block] = field(default_factory=list)
     drawings: int = 0
     drawings_with_text: int = 0
+    # Content found in the .docx that the tool does not count, each with
+    # an explanation ("text in headers/footers was ignored"). Turned into
+    # a panel in the review page so silent omissions are visible.
+    notices: list[str] = field(default_factory=list)
 
     def all_spans(self):
         for b in self.blocks:

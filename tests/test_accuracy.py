@@ -487,5 +487,390 @@ class TestUnitAndMergeRegressions(unittest.TestCase):
             self.assertEqual(texts.count("30"), 1, texts)
 
 
+class TestExtractionRegressions(unittest.TestCase):
+    """Content controls, nested tables, text boxes, numbered headings."""
+
+    def _docx(self, tmp, name, build):
+        import docx
+
+        path = f"{tmp}/{name}"
+        doc = docx.Document()
+        build(doc)
+        doc.save(path)
+        return path
+
+    def _prepare(self, path):
+        import contextlib
+        import io
+
+        from qcaa_word_count.pipeline import _prepare
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            return _prepare(path)
+
+    def test_content_control_paragraph_is_read(self):
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def build(doc):
+                doc.add_paragraph("Alpha beta gamma delta.")
+                sdt = parse_xml(
+                    f'<w:sdt {nsdecls("w")}><w:sdtPr/><w:sdtContent>'
+                    f'<w:p><w:r><w:t>Sdt words inside control.</w:t></w:r>'
+                    f'</w:p></w:sdtContent></w:sdt>')
+                doc.element.body.insert(len(doc.element.body) - 1, sdt)
+
+            document = self._prepare(self._docx(tmp, "sdt.docx", build))
+            texts = [b.raw_text for b in document.blocks]
+            self.assertIn("Sdt words inside control.", texts)
+
+    def test_nested_table_text_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def build(doc):
+                doc.add_paragraph("Intro paragraph for the nested table case.")
+                outer = doc.add_table(rows=1, cols=2)
+                outer.cell(0, 0).text = "Outer header"
+                inner = outer.cell(0, 1).add_table(rows=1, cols=2)
+                inner.cell(0, 0).text = "Inner one"
+                inner.cell(0, 1).text = "Inner two"
+
+            document = self._prepare(self._docx(tmp, "nested.docx", build))
+            cells = [c.text for row in document.tables[0].rows for c in row]
+            joined = " | ".join(cells)
+            self.assertIn("Inner one", joined)
+            self.assertIn("Inner two", joined)
+
+    def test_text_box_is_not_duplicated_by_alternate_content(self):
+        from docx.oxml import parse_xml
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def build(doc):
+                para = doc.add_paragraph("Host paragraph words here.")
+                alt = parse_xml(
+                    '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats'
+                    '.org/markup-compatibility/2006">'
+                    '<mc:Choice Requires="wps">'
+                    '<w:drawing xmlns:w="http://schemas.openxmlformats.org/'
+                    'wordprocessingml/2006/main"><w:txbxContent><w:p><w:r>'
+                    '<w:t>Box words inside</w:t></w:r></w:p></w:txbxContent>'
+                    '</w:drawing></mc:Choice>'
+                    '<mc:Fallback><w:pict xmlns:w="http://schemas.openxmlformats'
+                    '.org/wordprocessingml/2006/main"><w:txbxContent><w:p><w:r>'
+                    '<w:t>Box words inside</w:t></w:r></w:p></w:txbxContent>'
+                    '</w:pict></mc:Fallback></mc:AlternateContent>')
+                para._element.append(alt)
+
+            document = self._prepare(self._docx(tmp, "box.docx", build))
+            matches = [b for b in document.blocks
+                       if b.raw_text == "Box words inside"]
+            self.assertEqual(len(matches), 1, [b.raw_text for b in document.blocks])
+
+    def test_numbered_heading_triggers_regions(self):
+        from qcaa_word_count.model import Block, BlockType, Document
+        from qcaa_word_count.regions import detect_regions
+
+        document = Document(filename="x.docx")
+        texts = [("h", "6. References"),
+                 ("p", "Smith, J. (2020). A book. Publisher."),
+                 ("h", "7. Appendix A: Raw Data"),
+                 ("p", "Raw readings were taken across four trials.")]
+        for i, (kind, text) in enumerate(texts):
+            block = Block(
+                block_type=(BlockType.HEADING if kind == "h"
+                            else BlockType.PARAGRAPH),
+                block_index=i, style_name="Heading 1")
+            block.raw_text = text
+            document.blocks.append(block)
+        detect_regions(document)
+        self.assertEqual(document.blocks[0].region.value, "references")
+        self.assertEqual(document.blocks[2].region.value, "appendix")
+
+    def test_contents_typed_as_plain_text(self):
+        from qcaa_word_count.model import Block, BlockType, Document
+        from qcaa_word_count.regions import detect_regions
+
+        document = Document(filename="x.docx")
+        texts = ["Body prose that opens this report. It has two sentences.",
+                 "Contents", "Aim .......... 1", "Method .......... 2"]
+        for i, text in enumerate(texts):
+            block = Block(block_type=BlockType.PARAGRAPH, block_index=i)
+            block.raw_text = text
+            document.blocks.append(block)
+        detect_regions(document)
+        self.assertEqual(document.blocks[1].region.value, "contents")
+        self.assertEqual(document.blocks[2].region.value, "contents")
+
+    def test_byline_needs_a_name(self):
+        from qcaa_word_count.captions import looks_like_caption
+        from qcaa_word_count.model import Block
+
+        def kind(text):
+            block = Block(block_type=BlockType.PARAGRAPH)
+            block.raw_text = text
+            return looks_like_caption(block)
+
+        self.assertTrue(kind("By Edward Carroll")[0])
+        self.assertFalse(kind("By 2020, the project was complete.")[0])
+        self.assertFalse(
+            kind("By comparing the two designs, the student found it.")[0])
+
+    def test_prose_with_a_table_label_is_not_a_caption(self):
+        from qcaa_word_count.captions import looks_like_caption
+        from qcaa_word_count.model import Block
+
+        def kind(text):
+            block = Block(block_type=BlockType.PARAGRAPH)
+            block.raw_text = text
+            return looks_like_caption(block)
+
+        self.assertFalse(kind("Table 2 contains the results of the experiment.")[0])
+        self.assertFalse(kind("Table 2-3 shows the results.")[0])
+        self.assertTrue(kind("Table 2: Mean drag coefficient by wing.")[0])
+
+    def test_stated_count_with_spaced_thousands_and_parenthetical(self):
+        from qcaa_word_count.model import Block, Document, Region
+        from qcaa_word_count.stated import extract_stated_count
+
+        def stated(text):
+            document = Document(filename="x.docx")
+            block = Block(block_type=BlockType.PARAGRAPH)
+            block.raw_text = text
+            block.region = Region.TITLE_PAGE
+            document.blocks.append(block)
+            return extract_stated_count(document)
+
+        self.assertEqual(stated("Word count: 1 180"), 1180)
+        self.assertEqual(stated("Word count (excluding references): 1180"), 1180)
+        self.assertEqual(stated("Word count: 1,180"), 1180)
+
+    def test_appendix_subsection_heading_keeps_appendix(self):
+        from qcaa_word_count.model import Block, BlockType, Document
+        from qcaa_word_count.regions import detect_regions
+
+        document = Document(filename="x.docx")
+        specs = [("h", 1, "Appendix A: Data"),
+                 ("p", 2, "Appendix prose that belongs to the appendix."),
+                 ("h", 2, "References"),
+                 ("p", 2, "More appendix prose after a subsection heading.")]
+        for i, (kind, level, text) in enumerate(specs):
+            block = Block(
+                block_type=(BlockType.HEADING if kind == "h"
+                            else BlockType.PARAGRAPH),
+                block_index=i, style_name=f"Heading {level}")
+            block.raw_text = text
+            document.blocks.append(block)
+        detect_regions(document)
+        self.assertEqual(document.blocks[-1].region.value, "appendix")
+
+
+class TestClassifierRegressions(unittest.TestCase):
+    """Citation forms, article 'a', superscript units, unit labels."""
+
+    def test_citation_locators_and_particles(self):
+        from qcaa_word_count.citations import find_apa_citations
+
+        for text, expected in [
+            ("(Smith, 2020 p. 12)", "(Smith, 2020 p. 12)"),
+            ("(Smith, 2020, para. 4)", "(Smith, 2020, para. 4)"),
+            ("(van der Berg, 2020)", "(van der Berg, 2020)"),
+            ("(Smith et al. 2020)", "(Smith et al. 2020)"),
+            ("(Smith & Jones 2020, para. 3)", "(Smith & Jones 2020, para. 3)"),
+        ]:
+            matches = [m for m, _ in find_apa_citations(text)]
+            self.assertIn(expected, matches, text)
+
+    def test_article_a_survives_equation_heavy_text(self):
+        from qcaa_word_count.helpers import classify_span
+
+        _, rec = classify_span("a", equation_heavy=True)
+        self.assertEqual(rec.decision.name, "COUNT")
+
+    def test_superscript_and_degree_measurements_count(self):
+        from qcaa_word_count.helpers import classify_span
+
+        for tok in ("5m²", "5.2m²", "45°", "45°C"):
+            _, rec = classify_span(tok)
+            self.assertEqual(rec.decision.name, "COUNT", tok)
+
+    def test_single_letter_words_are_not_labelled_units(self):
+        from qcaa_word_count.helpers import classify_span
+
+        for tok in ("a", "A", "C", "s", "in"):
+            _, rec = classify_span(tok)
+            self.assertEqual(rec.rule_id, "I-WORD", tok)
+        # ...but they are still units next to a number.
+        for tok in ("5m", "5in", "30s"):
+            _, rec = classify_span(tok)
+            self.assertEqual(rec.rule_id, "I-MEASUREMENT", tok)
+
+
+class TestPreviewRegressions(unittest.TestCase):
+    """Template injection, statistics, span ids, reading time."""
+
+    def _render(self, tmp, name, build, mode="include-all"):
+        import contextlib
+        import io
+
+        import docx
+
+        from qcaa_word_count.pipeline import recompute_with_overrides
+
+        path = f"{tmp}/{name}"
+        doc = docx.Document()
+        build(doc)
+        doc.save(path)
+        with contextlib.redirect_stdout(io.StringIO()):
+            document, result = recompute_with_overrides(
+                path, mode, {}, save=False, load=False)
+        return document, result
+
+    def test_document_text_cannot_inject_html(self):
+        from qcaa_word_count.output.html import build_html_preview
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def build(doc):
+                doc.add_heading("Report <img src=x onerror=alert(1)> title",
+                                level=1)
+                doc.add_paragraph("Body {{summary_json}} words here.")
+
+            document, result = self._render(tmp, "xss.docx", build)
+            html = build_html_preview(document, result)
+            markup = html.split("<script>")[0]
+            self.assertNotIn("<img src=x", markup)
+            self.assertIn("&lt;img src=x", markup)
+            # The placeholder in the document must survive verbatim.
+            self.assertIn("{{summary_json}}", html)
+
+    def test_adjacent_tables_do_not_double_count_statistics(self):
+        from qcaa_word_count.output.stats import compute_statistics
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def build(doc):
+                doc.add_paragraph("Intro paragraph for the table case.")
+                for _ in range(2):
+                    table = doc.add_table(rows=2, cols=2)
+                    table.cell(0, 0).text = "Header one"
+                    table.cell(0, 1).text = "Header two"
+                    table.cell(1, 0).text = "Value one"
+                    table.cell(1, 1).text = "Value two"
+
+            document, result = self._render(tmp, "tables.docx", build)
+            stats = compute_statistics(document, result)
+            self.assertEqual(
+                sum(s["words"] for s in stats["sections"]), result["total"],
+            )
+
+    def test_span_ids_are_unique_across_many_tables(self):
+        import re
+
+        from qcaa_word_count.output.html import build_html_preview
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def build(doc):
+                doc.add_paragraph("Intro paragraph for the id case.")
+                first = doc.add_table(rows=11, cols=2)
+                for r in range(11):
+                    first.cell(r, 0).text = f"row{r}"
+                    first.cell(r, 1).text = "value"
+                second = doc.add_table(rows=1, cols=2)
+                second.cell(0, 0).text = "second"
+                second.cell(0, 1).text = "cell"
+
+            document, result = self._render(tmp, "ids.docx", build)
+            ids = re.findall(r'data-span-id="([^"]+)"',
+                             build_html_preview(document, result))
+            self.assertEqual(len(ids), len(set(ids)), "duplicate span ids")
+
+    def test_reading_time_rounds_half_up(self):
+        from qcaa_word_count.output.html import _reading_minutes
+
+        self.assertEqual(_reading_minutes({"total": 500}), 3)
+        self.assertEqual(_reading_minutes({"total": 100}), 1)
+        self.assertEqual(_reading_minutes({"total": 0}), 1)
+
+
+class TestExplainAndNotices(unittest.TestCase):
+    """--why trace, table evidence, unicode normalisation, unread content."""
+
+    def test_explain_matches_classify(self):
+        from qcaa_word_count.helpers import classify_span, explain_token
+
+        corpus = ["5v", "5kg", "3d", "45°", "5m²", "100%", "E=mc^2",
+                  "a", "(Smith,", "2020)", "Figure", "ﬁnal", "５kg",
+                  "x", "kg", "30m", "https://example.com", "C6"]
+        for tok in corpus:
+            _, rec = classify_span(tok)
+            steps = explain_token(tok)
+            first_match = next((name for name, matched, _ in steps if matched),
+                               "ordinary word")
+            expected = {
+                "I-MEASUREMENT": "number + unit",
+                "I-NUMBER-UNIT": "number + unit",
+                "I-EQUATION": "equation",
+                "I-SYMBOL": "symbol",
+                "I-NUMBER": "number",
+                "I-UNIT": "unit",
+                "I-URL": "URL",
+                "I-VARIABLE": "single-letter variable",
+                "I-LABEL": "criterion label",
+                "I-WORD": "ordinary word",
+            }.get(rec.rule_id, "ordinary word")
+            self.assertEqual(first_match, expected, f"{tok} -> {rec.rule_id}")
+
+    def test_unicode_forms_are_normalised_for_matching(self):
+        from qcaa_word_count.helpers import classify_span
+
+        for tok in ("５kg", "５v", "ﬁnal"):
+            _, rec = classify_span(tok)
+            self.assertEqual(rec.decision.name, "COUNT", tok)
+        _, rec = classify_span("２０２４")
+        self.assertEqual(rec.rule_id, "I-NUMBER")
+
+    def test_table_evidence_is_recorded(self):
+        import contextlib
+        import io
+
+        import docx
+
+        from qcaa_word_count.pipeline import recompute_with_overrides
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = f"{tmp}/table.docx"
+            doc = docx.Document()
+            doc.add_paragraph("Intro paragraph for the table evidence case.")
+            table = doc.add_table(rows=2, cols=2)
+            table.cell(0, 0).text = "Header words here"
+            table.cell(0, 1).text = "Header two"
+            table.cell(1, 0).text = "Value one"
+            table.cell(1, 1).text = "Value two"
+            doc.save(path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                document, result = recompute_with_overrides(
+                    path, "review", {}, save=False, load=False)
+            self.assertTrue(document.tables[0].evidence)
+            self.assertIn("evidence", result["tables"][0])
+
+    def test_headers_and_footers_are_reported_as_not_counted(self):
+        import contextlib
+        import io
+
+        import docx
+
+        from qcaa_word_count.pipeline import _prepare
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = f"{tmp}/header.docx"
+            doc = docx.Document()
+            doc.add_paragraph("Body words that should count.")
+            doc.sections[0].header.paragraphs[0].text = "Running head words"
+            doc.save(path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+            self.assertTrue(any("header" in n.lower()
+                                for n in document.notices))
+
+
 if __name__ == "__main__":
     unittest.main()
+

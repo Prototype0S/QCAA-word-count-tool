@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os as _os
+import sys
 
 from ..model import BlockType, Decision, Document, Span
 
@@ -24,7 +25,23 @@ def _enable_windows_ansi() -> bool:
         return False
 
 
-if not _enable_windows_ansi():
+def _colour_supported() -> bool:
+    """False when colour would end up in a file or a pipe.
+
+    ``python tool.py report.docx --summary > out.txt`` used to write raw
+    escape sequences into the text file.
+    """
+    if _os.environ.get("NO_COLOR"):
+        return False
+    if _os.environ.get("FORCE_COLOR"):
+        return True
+    try:
+        return bool(sys.stdout.isatty())
+    except (AttributeError, ValueError):
+        return False
+
+
+if not _enable_windows_ansi() or not _colour_supported():
     _COLOURS_ENABLED = False
 
 _R = "\033[0m"; _B = "\033[1m"; _DIM = "\033[2m"

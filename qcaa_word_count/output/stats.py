@@ -16,14 +16,15 @@ def compute_statistics(document: Document, result: dict) -> dict:
             if s.decision_record.decision == Decision.COUNT
         )
 
-    table_words_by_position: dict[int, int] = {}
+    # Keyed by table identity, not by block_index: two tables in a row
+    # share a block_index, so a positional map added the accumulated
+    # total once per table — the header said 23 while "words per
+    # section" said 39.
+    table_words: dict[int, int] = {}
     for table in document.tables:
-        n = sum(
+        table_words[table.table_index] = sum(
             1 for cell in table.iter_cells() for s in cell.spans
             if s.decision_record.decision == Decision.COUNT
-        )
-        table_words_by_position[table.block_index] = (
-            table_words_by_position.get(table.block_index, 0) + n
         )
 
     for kind, obj in interleaved_items(document):
@@ -41,7 +42,7 @@ def compute_statistics(document: Document, result: dict) -> dict:
                 current["words"] += counted_by_index.get(block.block_index, 0)
         else:
             table = obj
-            current["words"] += table_words_by_position.get(table.block_index, 0)
+            current["words"] += table_words.get(table.table_index, 0)
             current["tables"] += 1
 
     if current["words"] or current["tables"] or current["heading"] != "(start of document)":

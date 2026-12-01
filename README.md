@@ -86,6 +86,17 @@ saves your choices immediately.
 - sections — references, contents, abstract, title page, appendix
 - individual words — Ctrl+click any coloured word
 
+If one word has a decision you did not expect, ask the tool why:
+
+```bash
+python qcaa_word_count.py --why 5v
+```
+
+That prints every rule the classifier tried, in order, and marks the one
+that fired. The review page also lists anything in the file it did not
+count (header/footer text, embedded content), so nothing goes missing
+silently.
+
 When you are finished, press **Done** in the page (or Ctrl+C in the
 terminal). The terminal then prints the report: the estimated word count, a
 breakdown of what was excluded and why, and a per-heading breakdown of the
