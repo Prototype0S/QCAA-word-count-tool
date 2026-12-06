@@ -61,11 +61,6 @@ def classify_table(table: Table) -> tuple[TableClass, float]:
         "operators": operator_ratio,
     }
 
-    prose_ratio = prose_cells / total_cells
-    operator_ratio = operator_cells / total_cells
-    numeric_ratio = numeric_tokens / total_tokens
-    equation_char_boost = min(total_equation_chars / 10.0, 0.5)
-
     scores = {
         TableClass.INFORMATION: prose_ratio,
         TableClass.CALCULATION: min(operator_ratio + equation_char_boost, 1.0),
@@ -99,7 +94,15 @@ def table_has_strong_default(table: Table) -> bool:
             and table.suggestion_confidence >= 0.5)
 
 
-def apply_table_answer(table: Table, answer: TableAnswer, reason: str) -> None:
+def apply_table_answer(table: Table, answer: TableAnswer, reason: str,
+                       *, source: str = "manual") -> None:
+    """Apply ``answer`` to every span in the table.
+
+    ``source`` says who decided: "manual" for a real user answer, "auto"
+    when the tool is only applying its own suggestion. Table spans used
+    to be tagged "manual" unconditionally, which made an auto-applied
+    suggestion indistinguishable from a click in the review page.
+    """
     if answer == TableAnswer.COUNT_ALL:
         for cell in table.iter_cells():
             equation_heavy = is_equation_heavy_block(cell)
@@ -108,12 +111,13 @@ def apply_table_answer(table: Table, answer: TableAnswer, reason: str) -> None:
                     span.text,
                     equation_heavy=equation_heavy,
                     reason_prefix=reason,
+                    source=source,
                 )
                 span.span_type = span_type
                 span.decision_record = rec
         table.answer_record = DecisionRecord(
             decision=Decision.COUNT, rule_id="T-COUNT",
-            confidence=1.0, reason=reason, source="manual",
+            confidence=1.0, reason=reason, source=source,
         )
 
     elif answer == TableAnswer.EXCLUDE_ALL:
@@ -123,11 +127,11 @@ def apply_table_answer(table: Table, answer: TableAnswer, reason: str) -> None:
                     decision=Decision.EXCLUDE,
                     rule_id="T-EXCLUDE-ALL",
                     confidence=1.0,
-                    reason=reason, source="manual",
+                    reason=reason, source=source,
                 )
         table.answer_record = DecisionRecord(
             decision=Decision.EXCLUDE, rule_id="T-EXCLUDE-ALL",
-            confidence=1.0, reason=reason, source="manual",
+            confidence=1.0, reason=reason, source=source,
         )
 
     elif answer == TableAnswer.HEADERS_ONLY:
@@ -142,6 +146,7 @@ def apply_table_answer(table: Table, answer: TableAnswer, reason: str) -> None:
                             span.text,
                             equation_heavy=equation_heavy,
                             reason_prefix=f"{reason} (header row)",
+                            source=source,
                         )
                         span.span_type = span_type
                         span.decision_record = rec
@@ -151,9 +156,9 @@ def apply_table_answer(table: Table, answer: TableAnswer, reason: str) -> None:
                             decision=Decision.EXCLUDE,
                             rule_id="T-DATA-ROW",
                             confidence=1.0,
-                            reason=f"{reason} (data row)", source="manual",
+                            reason=f"{reason} (data row)", source=source,
                         )
         table.answer_record = DecisionRecord(
             decision=Decision.COUNT, rule_id="T-HEADERS-ONLY",
-            confidence=1.0, reason=reason, source="manual",
+            confidence=1.0, reason=reason, source=source,
         )

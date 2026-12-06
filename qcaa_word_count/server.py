@@ -73,7 +73,9 @@ class _Handler(BaseHTTPRequestHandler):
         """
         expected = getattr(self.server.state, "token", "")
         if not expected:
-            return True
+            # Fail closed: a server constructed without a token must not
+            # accept writes from any page that happens to guess the port.
+            return False
         given = self.headers.get("X-QCAA-Token") or ""
         if not given:
             query = parse_qs(urlparse(self.path).query)

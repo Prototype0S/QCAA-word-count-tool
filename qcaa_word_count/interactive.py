@@ -243,6 +243,7 @@ def resolve_tables(document: Document, auto_accept: bool) -> bool:
             apply_table_answer(
                 table, TableAnswer.COUNT_ALL,
                 reason="Auto-accepted (include all)",
+                source="default",
             )
         print(green(f"  All {len(document.tables)} table(s) auto-counted."))
         return True
@@ -265,6 +266,7 @@ def resolve_tables(document: Document, auto_accept: bool) -> bool:
             apply_table_answer(
                 table, TableAnswer.COUNT_ALL,
                 reason="Auto-accepted (user chose include everything)",
+                source="default",
             )
             continue
         conf = table.suggestion_confidence
@@ -278,7 +280,9 @@ def resolve_tables(document: Document, auto_accept: bool) -> bool:
         print()
         print(preview_table(table))
         print()
-        print(f"  {bold(str(table.word_count))} {grey('word(s) in this table.')}")
+        print(f"  {bold(str(table.token_count))} "
+              f"{grey('token(s) in this table (numbers and symbols inside it '
+                     'still will not count).')}")
 
         default_key = (
             suggest_table_answer(table).value if table_has_strong_default(table)
@@ -617,7 +621,8 @@ def apply_suggestions(document: Document) -> None:
             continue
         choice = suggest_table_answer(table)
         table.answer = choice
-        apply_table_answer(table, choice, reason="Suggested by the tool")
+        apply_table_answer(table, choice, reason="Suggested by the tool",
+                           source="auto")
 
     for fn in document.footnotes:
         if fn.answer is not None:

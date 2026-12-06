@@ -348,6 +348,45 @@ def is_superscript_unit_token(tok: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Chemical formulae
+#
+# QCAA includes "chemical formulas" in the word count. A formula written
+# with real subscripts ("H₂O", "CO₂", "CaCO₃") used to be claimed by
+# I-EQUATION, because a subscript digit is an equation signal; the ASCII
+# spelling ("H2O") counted. Same word, two answers — so the formula test
+# runs before the equation test and covers both spellings.
+#
+# A trailing ion charge ("Ca²⁺", "SO₄²⁻") is part of the formula, not
+# arithmetic, so it is stripped before the element test.
+# ---------------------------------------------------------------------------
+
+_SUBSCRIPT_TO_ASCII = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+_CHARGE_RE = re.compile(r"[⁰¹²³⁴⁵⁶⁷⁸⁹]*[⁺⁻+\-]+$")
+
+# Two or more element symbols ("NaCl", "CaCO3"). A single element only
+# counts as a formula when it carries a real typographic marker — a
+# subscript ("H₂") or an ion charge ("Ca²⁺") — so ordinary
+# alphanumeric labels ("C6", "A4") keep their own rule.
+_CHEM_MULTI_RE = re.compile(r"^[A-Z][a-z]?\d*(?:[A-Z][a-z]?\d*)+$")
+_CHEM_SINGLE_RE = re.compile(r"^[A-Z][a-z]?\d*$")
+
+
+def is_chemical_formula(tok: str) -> bool:
+    if not tok or not tok[0].isupper():
+        return False
+    has_charge = bool(_CHARGE_RE.search(tok))
+    core = _CHARGE_RE.sub("", tok)
+    if not core or not core[0].isupper():
+        return False
+    core_ascii = core.translate(_SUBSCRIPT_TO_ASCII)
+    if _CHEM_MULTI_RE.match(core_ascii):
+        return True
+    if has_charge or any(c in SUBSCRIPT_DIGITS for c in tok):
+        return bool(_CHEM_SINGLE_RE.match(core_ascii))
+    return False
+
+
+# ---------------------------------------------------------------------------
 # Token classification
 # ---------------------------------------------------------------------------
 
@@ -431,9 +470,11 @@ def _is_measurement(tok: str) -> bool:
 
 
 def is_unit_token(tok: str) -> bool:
-    # Single letters are only a unit next to a number ("5 m"); on their
-    # own they are words ("a", "in", "C") and must not be reported to
-    # the student as "unit of measurement".
+    # Single letters are not reported as "unit of measurement" here.
+    # They still count: "m" (metres) falls through classify_span to
+    # I-WORD, so a standalone unit is never lost — only its tooltip
+    # label is generic. Making single letters a unit here would have
+    # labelled the article "a" and the variable "C" as units.
     if len(tok) < 2:
         return False
     # "in" is an inch only after a number; as a standalone token it is
@@ -542,6 +583,7 @@ def classify_span(
     *,
     equation_heavy: bool = False,
     reason_prefix: str = "",
+    source: str | None = None,
 ) -> tuple[SpanType, DecisionRecord]:
     """Return (span_type, decision_record) for a single token.
 
@@ -552,14 +594,22 @@ def classify_span(
     Trailing punctuation (".", ",", ")", etc.) is stripped before
     matching so "°F." is treated the same as "°F", and "5kg," the same
     as "5kg". The span text itself is unchanged.
+
+    ``source`` records who decided: "auto" (the tool) or "manual" (a
+    user answer, or a table answer the user gave). It used to be
+    inferred from ``reason_prefix``, which made every table-answer span
+    look like a user override even when the tool had only applied a
+    suggestion. Pass ``source`` explicitly when the caller knows.
     """
+    resolved_source = source or ("auto" if not reason_prefix else "manual")
+
     def _rec(dec: Decision, rule: str, conf: float, why: str) -> DecisionRecord:
         return DecisionRecord(
             decision=dec,
             rule_id=rule,
             confidence=conf,
             reason=f"{reason_prefix}: {why}" if reason_prefix else why,
-            source="auto" if not reason_prefix else "manual",
+            source=resolved_source,
         )
 
     stripped = _strip_trailing_punct(tok)
@@ -613,6 +663,15 @@ def classify_span(
         return SpanType.UNIT, _rec(
             Decision.COUNT, "I-UNIT", 0.9,
             "unit of measurement (counted)",
+        )
+
+    # Chemical formulae count as words, in both spellings ("H₂O" and
+    # "H2O"). Must be tested before the equation rules, which treat a
+    # subscript digit as arithmetic.
+    if is_chemical_formula(match_tok):
+        return SpanType.WORD, _rec(
+            Decision.COUNT, "I-CHEMICAL-FORMULA", 0.9,
+            "chemical formulae are included by QCAA rules",
         )
 
     if is_equation_token(match_tok):
@@ -698,6 +757,8 @@ def explain_token(tok: str, *,
          "measurements count, other number+suffix tokens are numbers"),
         ("superscript unit", is_superscript_unit_token(match_tok),
          "units count"),
+        ("chemical formula", is_chemical_formula(match_tok),
+         "chemical formulae count"),
         ("equation", is_equation_token(match_tok), "equations are excluded"),
         ("symbol", is_symbol_token(tok), "symbols are excluded"),
         ("number", is_numeric_token(match_tok), "numbers are excluded"),

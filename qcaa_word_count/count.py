@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from .helpers import classify_span, tokenize
+from .helpers import classify_span, make_spans_for_text
 from .model import Decision, Document, Region, Table
 
 
@@ -15,17 +15,21 @@ def _table_is_excluded(document: Document, table: Table) -> bool:
     synthetic 100_000+ indices given to table cells.
 
     Appendixes are special: the region itself isn't excluded, but the
-    resolver may have decided to exclude it. We read the appendix
-    decision from the first appendix block (the resolver sets them all
-    to the same value, so first is representative).
+    resolver may have decided to exclude it. Every appendix block is
+    asked, not just the first: a user who counted part of an appendix
+    (a heading block, say) used to have every table under it excluded
+    because the first block happened to be an excluded one.
     """
     if table.region in (Region.TITLE_PAGE, Region.CONTENTS,
                         Region.ABSTRACT, Region.REFERENCES):
         return True
     if table.region == Region.APPENDIX:
-        for block in document.blocks:
-            if block.region == Region.APPENDIX:
-                return block.region_record.decision == Decision.EXCLUDE
+        decisions = {
+            block.region_record.decision
+            for block in document.blocks
+            if block.region == Region.APPENDIX
+        }
+        return bool(decisions) and decisions == {Decision.EXCLUDE}
     return False
 
 
@@ -39,6 +43,11 @@ def count_words(document: Document) -> dict:
                         "excluded": 0, "excluded_words": 0}
     total_math_objects = 0
     unresolved_footnotes = 0
+    # Words that no rule decided and no answer covered. They must never
+    # be silently dropped: an unresolved block used to contribute 0 to
+    # the total with nothing but a bucket entry, which looked like an
+    # undercount.
+    unresolved_spans = 0
 
     for block in document.blocks:
         total_math_objects += block.math_object_count
@@ -62,6 +71,7 @@ def count_words(document: Document) -> dict:
 
         if dec in (Decision.FLAG, Decision.UNDECIDED):
             buckets[f"flagged:{block.region.value}"] += len(block.spans)
+            unresolved_spans += len(block.spans)
             continue
 
         for span in block.spans:
@@ -95,9 +105,12 @@ def count_words(document: Document) -> dict:
         for cell in table.iter_cells():
             total_math_objects += cell.math_object_count
             for span in cell.spans:
-                if span.decision_record.decision == Decision.COUNT:
+                span_dec = span.decision_record.decision
+                if span_dec == Decision.COUNT:
                     total += 1
                     counted += 1
+                elif span_dec in (Decision.FLAG, Decision.UNDECIDED):
+                    unresolved_spans += 1
                 else:
                     excluded += 1
         answer_label = table.answer.value if table.answer else "unresolved"
@@ -114,28 +127,34 @@ def count_words(document: Document) -> dict:
             buckets[f"table:{answer_label}"] += excluded
 
     for fn in document.footnotes:
-        tokens = tokenize(fn.text)
+        # Same tokenisation as body text: one span per whitespace-
+        # delimited token. Using a second, different tokenizer here made
+        # a footnote's word count disagree with the same sentence in the
+        # body (punctuation-only tokens were dropped by one and not the
+        # other).
+        spans = make_spans_for_text(fn.text, block_index=-1)
         if fn.answer == "count":
             counted = 0
-            for tok in tokens:
-                _, rec = classify_span(tok)
+            for span in spans:
+                _, rec = classify_span(span.text)
                 if rec.decision == Decision.COUNT:
                     counted += 1
                 else:
                     key = f"excluded:footnote-{rec.rule_id or 'unknown'}"
                     buckets[key] += 1
                     if len(bucket_samples[key]) < 5:
-                        bucket_samples[key].append(tok)
+                        bucket_samples[key].append(span.text)
             total += counted
             footnote_summary["counted"] += 1
             footnote_summary["counted_words"] += counted
         elif fn.answer == "exclude":
-            buckets["footnotes (bibliographic)"] += len(tokens)
+            buckets["footnotes (bibliographic)"] += len(spans)
             footnote_summary["excluded"] += 1
-            footnote_summary["excluded_words"] += len(tokens)
+            footnote_summary["excluded_words"] += len(spans)
         else:
             unresolved_footnotes += 1
-            buckets["footnotes (unresolved — not counted)"] += len(tokens)
+            unresolved_spans += len(spans)
+            buckets["footnotes (unresolved — not counted)"] += len(spans)
 
     citation_summary["auto"] = sum(1 for c in document.citations if c.source == "auto")
     citation_summary["manual"] = sum(1 for c in document.citations if c.source == "manual")
@@ -149,5 +168,6 @@ def count_words(document: Document) -> dict:
         "footnotes": footnote_summary,
         "math_objects": total_math_objects,
         "unresolved_footnotes": unresolved_footnotes,
+        "unresolved_spans": unresolved_spans,
         "stated_count": None,
     }

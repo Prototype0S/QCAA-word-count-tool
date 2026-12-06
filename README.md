@@ -17,6 +17,8 @@ genuinely need a human judgement call.
 I've made sure to try to make it super user friendly, using rich text to add colours to make things a bit more fun!
 > **Power users**: see [advanced.md](./advanced.md) for terminal usage,
 > flag reference, and workflows.
+> **AI contributors**: read [AI_SPEC.md](./AI_SPEC.md) first — it is the
+> behaviour contract. The desktop/Rust plan lives in [RUST_PORT.md](./RUST_PORT.md).
 
 ## What it automates
 
@@ -40,8 +42,15 @@ I've made sure to try to make it super user friendly, using rich text to add col
   over- or under-counting in naive word-count scripts)
 
 ## It is based on the rules made by QCAA
-<img width="1226" height="885" alt="image" src="https://github.com/user-attachments/assets/163b1e06-057b-4608-8e43-4e066ed6ed44" />
-https://www.qcaa.qld.edu.au/senior/certificates-and-qualifications/qce-qcia-handbook/8-school-assessment-policies/8.2-integrating-learning-assessment
+The rules implemented here are the QCAA word-length rules for written responses:
+what counts toward the word length of a response and what does not. Headings,
+quotations, information tables, commentary footnotes, abbreviations, units and
+chemical formulae count; title pages, references, raw-data tables, captions,
+numbers, symbols, equations, in-text citations and supplementary appendixes do
+not.
+
+This is a word-length tool. It does not measure or estimate anything else about
+a response.
 
 ## What still needs your own judgement
 
@@ -56,7 +65,7 @@ document was drafted in Google Docs and pasted into Word without reapplying head
 
 ## Installation
 
-Requires Python 3.8+. I've used it on Thonny and VsCode, try it on one of those, but any Python 3.8 install with pip should work
+Requires Python 3.10+. I've used it on Thonny and VsCode, try it on one of those, but any Python 3.10+ install with pip should work (developed and tested on 3.15).
 
 ```bash
 pip install -r requirements.txt

@@ -472,7 +472,7 @@ def run(path: str, *, mode: str = "interactive",
         print(yellow(
             f"  ⚠ Title page says \"Word Count: {stated}\"\n"
             f"    Tool calculates {result['total']} "
-            f"(differs by {abs(delta):+d})"
+            f"(differs by {delta:+d})"
         ))
         if pct > 20:
             print()
@@ -498,6 +498,17 @@ def run(path: str, *, mode: str = "interactive",
             f"    If that looks wrong, check the 'Regions detected' "
             f"section of the report\n"
             f"    or run with --review."
+        ))
+
+    unresolved = result.get("unresolved_spans", 0)
+    if unresolved:
+        print()
+        print(yellow(
+            f"  ⚠ {unresolved} token(s) had no decision, so they are not "
+            f"in the total.\n"
+            f"    Run with --review and answer the outstanding sections, "
+            f"tables, captions\n"
+            f"    and footnotes; the review page lists every one of them."
         ))
 
     if save and load:

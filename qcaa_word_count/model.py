@@ -202,8 +202,20 @@ class Table:
                 yield cell
 
     @property
-    def word_count(self) -> int:
+    def token_count(self) -> int:
+        """Whitespace tokens in the table, before any rule is applied.
+
+        This is *not* a word count: it includes numbers, symbols and
+        punctuation, because the spans have not been classified until
+        ``tables.apply_table_answer`` runs. Only used to size a table in
+        a prompt.
+        """
         return sum(len(cell.spans) for cell in self.iter_cells())
+
+    @property
+    def word_count(self) -> int:
+        """Deprecated alias for ``token_count`` (kept for callers/tests)."""
+        return self.token_count
 
 
 @dataclass

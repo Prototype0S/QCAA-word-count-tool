@@ -72,10 +72,8 @@ def _scan_unread_content(doc, document: Document) -> None:
     footer_words = 0
     try:
         for section in doc.sections:
-            header_words += sum(len(p.text.split())
-                                for p in section.header.paragraphs)
-            footer_words += sum(len(p.text.split())
-                                for p in section.footer.paragraphs)
+            header_words += _container_word_count(section.header)
+            footer_words += _container_word_count(section.footer)
     except Exception:  # noqa: BLE001 - a damaged header must not kill the run
         pass
     if header_words:
@@ -99,6 +97,23 @@ def _scan_unread_content(doc, document: Document) -> None:
     if inks:
         document.notices.append(
             f"{inks} ink annotation(s) were ignored (no textual content).")
+
+
+def _container_word_count(container) -> int:
+    """Words in a header/footer, paragraphs *and* tables.
+
+    School templates often lay a school name and a page number out as a
+    one-cell table; counting only paragraphs under-reported what was
+    being ignored.
+    """
+    total = 0
+    for paragraph in container.paragraphs:
+        total += len(paragraph.text.split())
+    for table in container.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                total += len(cell.text.split())
+    return total
 
 
 def _ingest_paragraph(para, document: Document, block_index: int) -> int:

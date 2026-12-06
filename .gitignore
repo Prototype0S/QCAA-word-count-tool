@@ -19,6 +19,11 @@ Thumbs.db
 # Don't accidentally commit real assignments
 *.docx
 !sample.docx
+
+# Test / scratch artifacts
+.tmp-test/
+qcaa_corpus_*/
+.pytest_cache/
 10.4 Business marketing_qcaa_preview.html
 1. What is the Problem_qcaa_preview.html
 qcqa_stress_test_qcaa_decisions.json

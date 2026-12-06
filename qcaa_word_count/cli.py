@@ -31,7 +31,6 @@ EXCLUDED:
   - appendixes (only if supplementary-only)
   - page numbers
   - in-text citations
-  - blank pages
 
 NOTE ON UNITS:
   A unit counts even when glued to its number: "5 kg" is one word

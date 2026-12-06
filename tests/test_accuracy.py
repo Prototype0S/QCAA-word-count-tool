@@ -798,7 +798,8 @@ class TestExplainAndNotices(unittest.TestCase):
 
         corpus = ["5v", "5kg", "3d", "45°", "5m²", "100%", "E=mc^2",
                   "a", "(Smith,", "2020)", "Figure", "ﬁnal", "５kg",
-                  "x", "kg", "30m", "https://example.com", "C6"]
+                  "x", "kg", "30m", "https://example.com", "C6",
+                  "H₂O", "CO₂", "Ca²⁺", "SO₄²⁻"]
         for tok in corpus:
             _, rec = classify_span(tok)
             steps = explain_token(tok)
@@ -808,6 +809,7 @@ class TestExplainAndNotices(unittest.TestCase):
                 "I-MEASUREMENT": "number + unit",
                 "I-NUMBER-UNIT": "number + unit",
                 "I-EQUATION": "equation",
+                "I-CHEMICAL-FORMULA": "chemical formula",
                 "I-SYMBOL": "symbol",
                 "I-NUMBER": "number",
                 "I-UNIT": "unit",
@@ -974,6 +976,85 @@ class TestStressTestFindings(unittest.TestCase):
             self.assertEqual(menu.call_count, 1, "prompted after 'all'")
             self.assertTrue(all(t.answer == TableAnswer.COUNT_ALL
                                 for t in document.tables))
+
+
+class TestChemicalFormulaeAndReporting(unittest.TestCase):
+    """Regressions for the audit fixes: subscripts, span source, unresolved."""
+
+    def _spans(self, text):
+        from qcaa_word_count.helpers import make_spans_for_text
+        return make_spans_for_text(text, block_index=0)
+
+    def test_subscripted_formulae_count_like_ascii_ones(self):
+        from qcaa_word_count.helpers import classify_span
+
+        for tok in ("H₂O", "CO₂", "CaCO₃", "SO₄²⁻", "Ca²⁺", "H2O", "CO2",
+                    "NaCl", "NaOH"):
+            _, rec = classify_span(tok)
+            self.assertEqual(rec.decision.name, "COUNT", tok)
+
+    def test_alphanumeric_labels_are_not_formulae(self):
+        from qcaa_word_count.helpers import is_chemical_formula
+
+        for tok in ("C6", "A4", "x²", "3D"):
+            self.assertFalse(is_chemical_formula(tok), tok)
+
+    def test_explain_reports_formula_step(self):
+        from qcaa_word_count.helpers import explain_token
+
+        steps = explain_token("H₂O")
+        names = [name for name, matched, _ in steps if matched]
+        self.assertIn("chemical formula", names)
+
+    def test_table_answer_source_is_attributed(self):
+        from qcaa_word_count.model import (
+            Block, BlockType, Table, TableAnswer,
+        )
+        from qcaa_word_count.tables import apply_table_answer
+
+        def make_table():
+            cell = Block(block_type=BlockType.TABLE_CELL)
+            cell.raw_text = "Flying wing"
+            cell.spans = self._spans(cell.raw_text)
+            table = Table(rows=[[cell]])
+            return table
+
+        suggested = make_table()
+        apply_table_answer(suggested, TableAnswer.COUNT_ALL,
+                           reason="Suggested by the tool", source="auto")
+        self.assertTrue(all(s.decision_record.source == "auto"
+                            for s in suggested.iter_cells().__next__().spans))
+
+        answered = make_table()
+        apply_table_answer(answered, TableAnswer.COUNT_ALL,
+                           reason="User answered")
+        self.assertTrue(all(s.decision_record.source == "manual"
+                            for s in answered.iter_cells().__next__().spans))
+
+    def test_unresolved_block_is_reported_not_silently_dropped(self):
+        from qcaa_word_count.count import count_words
+        from qcaa_word_count.model import (
+            Block, BlockType, Decision, DecisionRecord, Document, Region,
+        )
+
+        block = Block(block_type=BlockType.PARAGRAPH, region=Region.BODY)
+        block.raw_text = "three words here"
+        block.spans = self._spans(block.raw_text)
+        block.region_record = DecisionRecord(decision=Decision.UNDECIDED)
+
+        result = count_words(Document(blocks=[block]))
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(result["unresolved_spans"], 3)
+
+    def test_table_token_count_is_spans_not_words(self):
+        from qcaa_word_count.model import Block, BlockType, Table
+
+        cell = Block(block_type=BlockType.TABLE_CELL)
+        cell.raw_text = "12 kg"
+        cell.spans = self._spans(cell.raw_text)
+        table = Table(rows=[[cell]])
+        self.assertEqual(table.token_count, 2)
+        self.assertEqual(table.word_count, table.token_count)
 
 
 if __name__ == "__main__":
