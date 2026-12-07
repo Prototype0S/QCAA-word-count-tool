@@ -28,3 +28,7 @@ qcaa_corpus_*/
 1. What is the Problem_qcaa_preview.html
 qcqa_stress_test_qcaa_decisions.json
 qcqa_stress_test_qcaa_preview.html
+
+# Theme experiments (regenerate with theme-preview/build.py)
+theme-preview/*.html
+theme-preview/*.png

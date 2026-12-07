@@ -229,7 +229,117 @@ default.
   AppImage on Linux. Codesign or students' antivirus will block it.
 - No telemetry, no account, no network on open. State this in the UI.
 
-## 9. Performance targets
+## 9. Colour system and themes
+
+Three ramps, each six steps from page-dark to paper-light. They are *ramps*, not
+palettes of six interchangeable colours: step 1 is the page, step 6 is text, and
+the middle steps are surfaces, borders and accents. Used any other way they
+fight each other (step 2 as a card background is fine in forest, far too loud in
+indigo).
+
+### Forest
+
+| Step | Hex | Role |
+|---|---|---|
+| 1 | `#071D16` | page background |
+| 2 | `#0E3B2E` | raised surface / strong block |
+| 3 | `#174D38` | borders, dividers |
+| 4 | `#2E7D5B` | quiet accent, chart lines |
+| 5 | `#5EBE97` | accent, "counted", links on dark |
+| 6 | `#D6F7E8` | primary text, paper |
+
+### Indigo
+
+| Step | Hex | Role |
+|---|---|---|
+| 1 | `#091747` | page background |
+| 2 | `#0D2C8E` | strong block (headers, selected rows) — not a card fill |
+| 3 | `#1746A2` | borders, dividers |
+| 4 | `#3B82F6` | link / primary action |
+| 5 | `#7DB2FF` | accent, "counted" |
+| 6 | `#E6F0FF` | primary text, paper |
+
+### Teal
+
+| Step | Hex | Role |
+|---|---|---|
+| 1 | `#0B2A3D` | page background |
+| 2 | `#104E6F` | raised surface |
+| 3 | `#1E7EA0` | borders, dividers |
+| 4 | `#4DB6D6` | accent, link |
+| 5 | `#A9E4F7` | accent, "counted" |
+| 6 | `#E6F8FF` | primary text, paper |
+
+### Token mapping (dark)
+
+The preview page already exposes exactly these toggles, so a desktop theme is a
+data change, not a restyle. Derived values are blends of the steps, in sRGB:
+
+| Token | Value | Forest | Indigo | Teal |
+|---|---|---|---|---|
+| `--bg` | step 1 | `#071D16` | `#091747` | `#0B2A3D` |
+| `--card` | mix(1, 3, 0.18) | `#0A261C` | `#0C1F57` | `#0E394F` |
+| `--border` | mix(1, 3, 0.40) | `#0D3024` | `#0F2A6B` | `#134C65` |
+| `--grey` | mix(4, 6, 0.50) | `#82BAA2` | `#90B9FA` | `#9AD7EA` |
+| `--cyan` | step 4 | `#2E7D5B` | `#3B82F6` | `#4DB6D6` |
+| `--green` | step 5 | `#5EBE97` | `#7DB2FF` | `#A9E4F7` |
+| `--text` | step 6 | `#D6F7E8` | `#E6F0FF` | `#E6F8FF` |
+
+Measured contrast (WCAG 2.1, computed from the hex values):
+
+| Pair | Forest | Indigo | Teal | Requirement |
+|---|---|---|---|---|
+| text on page | 15.3:1 | 14.9:1 | 13.6:1 | ≥ 4.5 |
+| muted text on page | 7.9:1 | 8.6:1 | 9.4:1 | ≥ 4.5 |
+| step 5 ("counted") on page | 7.8:1 | 7.9:1 | 10.7:1 | ≥ 4.5 |
+| step 4 (link) on page | 3.5:1 | 4.7:1 | 6.4:1 | ≥ 3.0 for UI, **not** for body text |
+| border (step 3 mix) on page | 1.8:1 | 2.0:1 | 3.2:1 | 3.0 for controls — forest/indigo need step 4 at 30% for focus rings |
+| exclude red `#FF7A6E` on card | 6.3:1 | 6.1:1 | 4.8:1 | ≥ 4.5 |
+| flag amber `#F2C14E` on card | 9.6:1 | 9.3:1 | 7.3:1 | ≥ 4.5 |
+
+### Rules the ramps must respect
+
+- **Do not encode a state in a ramp step alone.** All three ramps are
+  single-hue, so "counted" vs "excluded" cannot both come from the ramp. Keep
+  red (`#FF7A6E` dark / `#B42318` light) for excluded and amber (`#F2C14E` /
+  `#8A6100`) for needs-review, and keep the icons and the uppercase labels:
+  roughly 8% of males cannot separate a green step 5 from a red chip.
+- **Light mode is the same ramp read backwards**: page = step 6, text = step 1,
+  accent = step 3, border = step 5. Do not invent a new light palette.
+- **Focus ring**: step 4 at 30% alpha, 2 px, always visible on both page and
+  card. In forest and indigo step 3 is too close to the page to read as a
+  control edge.
+- **One hue per window.** If a document has a chart or an exported PDF, the
+  accent (step 4/5) carries it; semantic red/amber stay reserved for decisions.
+- **No gradient, no glow.** These ramps are low-contrast by design; shadows and
+  glows collapse them into mud.
+
+### Trying them on the real page
+
+`theme-preview/build.py` renders the current preview page against these ramps:
+
+```bash
+python theme-preview/build.py
+```
+
+It writes `theme-preview/<name>.html` (`forest-dark`, `indigo-dark`,
+`teal-dark`, `forest-light`) built from `qcqa_stress_test.docx`, by injecting
+only the custom properties above, plus a matching `.png` if you render them with
+Edge/Chrome headless:
+
+```bash
+msedge --headless=new --window-size=1280,2000 \
+       --screenshot=theme-preview/forest-dark.png \
+       file:///<repo>/theme-preview/forest-dark.html
+```
+
+Two things worth knowing from building these: the page transitions
+background/colour over 0.2 s, so a headless screenshot must disable transitions
+or it captures a half-applied theme; and `--card` must be derived from step 3,
+not step 2, or the indigo theme turns the whole page into one saturated blue
+field.
+
+## 10. Performance targets
 
 | Operation | Target |
 |---|---|
@@ -242,7 +352,7 @@ default.
 The recompute path is the one users feel: keystrokes of latency on a click is
 fine, a re-parse is not.
 
-## 10. Roadmap
+## 11. Roadmap
 
 | Phase | Deliverable | Acceptance |
 |---|---|---|
@@ -253,7 +363,7 @@ fine, a re-parse is not.
 | 4 | Polish, accessibility, packaging, updater | Signed installers on Win/macOS; no telemetry |
 | 5 | Batch mode + export formats | Ten files, one table, one CSV |
 
-## 11. Test strategy for the port
+## 12. Test strategy for the port
 
 - **Parity harness (build this first).** A Rust binary and the Python module
   both emit, per document: total, every bucket, every table/footnote/citation
@@ -269,7 +379,7 @@ fine, a re-parse is not.
 - **Golden files** for the decisions JSON: version 3 in, version 4 out, both
   readable.
 
-## 12. Risks
+## 13. Risks
 
 - **Regex dialects differ.** Python `re` and Rust `regex` agree on the common
   subset but not on lookarounds (the APA patterns use `(?!...)`). Rewrite those

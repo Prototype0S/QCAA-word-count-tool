@@ -1,0 +1,106 @@
+{
+  "version": 3,
+  "filename": "qcaa_stress_test.docx",
+  "docx_mtime": 1796106759.886495,
+  "total_at_save": 453,
+  "blocks": [
+    {
+      "text_hash": "cf80ac433f158c36",
+      "region": "appendix",
+      "occurrence": 0,
+      "decision": "count",
+      "rule_id": "MANUAL",
+      "reason": "Auto-accepted (--default)"
+    },
+    {
+      "text_hash": "2d524c6a96b69f1f",
+      "region": "appendix",
+      "occurrence": 0,
+      "decision": "count",
+      "rule_id": "MANUAL",
+      "reason": "Auto-accepted (--default)"
+    }
+  ],
+  "tables": [
+    {
+      "text_hash": "9b6f699ccfdc0cbe",
+      "occurrence": 0,
+      "answer": "count_all"
+    },
+    {
+      "text_hash": "41957204831e70b9",
+      "occurrence": 0,
+      "answer": "count_all"
+    },
+    {
+      "text_hash": "b785d2a0793fe623",
+      "occurrence": 0,
+      "answer": "count_all"
+    }
+  ],
+  "footnotes": [],
+  "citations_manual": [],
+  "spans": {},
+  "sections": [
+    {
+      "heading": "(start of document)",
+      "words": 30,
+      "tables": 0
+    },
+    {
+      "heading": "Units and measurements",
+      "words": 52,
+      "tables": 0
+    },
+    {
+      "heading": "Abbreviations and criteria labels",
+      "words": 34,
+      "tables": 0
+    },
+    {
+      "heading": "Equations and calculations",
+      "words": 44,
+      "tables": 0
+    },
+    {
+      "heading": "Citations in every format",
+      "words": 52,
+      "tables": 0
+    },
+    {
+      "heading": "Things that look like citations but aren't",
+      "words": 39,
+      "tables": 0
+    },
+    {
+      "heading": "Information table",
+      "words": 35,
+      "tables": 1
+    },
+    {
+      "heading": "Raw data table",
+      "words": 6,
+      "tables": 1
+    },
+    {
+      "heading": "Table with citations inside",
+      "words": 11,
+      "tables": 1
+    },
+    {
+      "heading": "Quotations and lists",
+      "words": 52,
+      "tables": 0
+    },
+    {
+      "heading": "Ambiguous cases",
+      "words": 73,
+      "tables": 0
+    },
+    {
+      "heading": "Appendix A",
+      "words": 25,
+      "tables": 0
+    }
+  ]
+}
