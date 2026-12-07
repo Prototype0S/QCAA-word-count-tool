@@ -446,12 +446,32 @@ def _is_strong_reference(text: str) -> bool:
     return not re.match(r"(?:I|We|My|Our|It|This|That|They)\b", text)
 
 
+def _is_strong_single_reference(text: str) -> bool:
+    """A single trailing block that is unmistakably a reference entry.
+
+    The multi-entry walk tolerates weaker matches (a short URL line);
+    a one-entry list must look like an APA entry or carry a retrieval/
+    identifier hint, otherwise a prose sentence would be swallowed.
+    """
+    text = text.strip()
+    if not text:
+        return False
+    if _APA_AUTHOR_START_RE.match(text) or _REFERENCE_AUTHOR_YEAR_RE.match(text):
+        return True
+    return bool(re.search(
+        r"retrieved|accessed|available\s+(?:at|from)|doi|isbn|issn|"
+        r"reprinted|revised",
+        text, re.IGNORECASE,
+    ))
+
+
 def _detect_trailing_references(document: Document) -> None:
     """Mark consecutive reference-like blocks at the end of the body.
 
     Walks backwards and stops at the first non-reference once it has
     started, so a 40-entry reference list is caught in full. A single
-    stray reference-like block is not marked (needs >= 2).
+    trailing entry is marked only when it is unmistakably a reference
+    (an APA author-year entry or a retrieval/identifier line).
     """
     body_blocks = [b for b in document.blocks if b.region == Region.BODY]
     if not body_blocks:
@@ -471,11 +491,14 @@ def _detect_trailing_references(document: Document) -> None:
         elif marked:
             break
 
-    if len(marked) < 2:
+    if not marked:
         return
+    if len(marked) == 1:
+        if not _is_strong_single_reference(marked[0].text):
+            return
     # Two body paragraphs that merely mention a link are not a reference
     # list. At least one entry must look like a real citation.
-    if not any(_is_strong_reference(b.text) for b in marked):
+    elif not any(_is_strong_reference(b.text) for b in marked):
         return
 
     for block in marked:

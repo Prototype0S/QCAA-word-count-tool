@@ -153,8 +153,12 @@ def resolve_appendixes(document: Document, auto_accept: bool) -> bool:
 
     if auto_accept:
         for b in appendix_blocks:
-            b.region_record.as_manual_override(
-                Decision.COUNT, reason="Auto-accepted (--default)",
+            b.region_record = DecisionRecord(
+                decision=Decision.COUNT,
+                rule_id="R-APPENDIX",
+                confidence=0.6,
+                reason="Include-everything mode counted this appendix",
+                source="default",
             )
         print(green("  Appendix(es) auto-counted."))
         return True
@@ -199,8 +203,12 @@ def resolve_text_boxes(document: Document, auto_accept: bool) -> bool:
         return auto_accept
     if auto_accept:
         for b in boxes:
-            b.region_record.as_manual_override(
-                Decision.COUNT, reason="Auto-accepted text box",
+            b.region_record = DecisionRecord(
+                decision=Decision.COUNT,
+                rule_id="R-TEXTBOX",
+                confidence=0.5,
+                reason="Include-everything mode treated text boxes as prose",
+                source="default",
             )
         print(green(f"  {len(boxes)} text box(es) auto-counted."))
         return True
@@ -237,6 +245,7 @@ def resolve_tables(document: Document, auto_accept: bool) -> bool:
                 apply_table_answer(
                     table, table.answer,
                     reason="Reapplied saved decision",
+                    source=table.answer_record.source,
                 )
                 continue
             table.answer = TableAnswer.COUNT_ALL
@@ -254,6 +263,7 @@ def resolve_tables(document: Document, auto_accept: bool) -> bool:
             apply_table_answer(
                 table, table.answer,
                 reason="Reapplied saved decision",
+                source=table.answer_record.source,
             )
             continue
 
@@ -337,8 +347,12 @@ def resolve_captions(document: Document, auto_accept: bool) -> bool:
         for block in caption_blocks:
             if block.region_record.decision in (Decision.COUNT, Decision.EXCLUDE):
                 continue
-            block.region_record.as_manual_override(
-                Decision.COUNT, reason="Auto-accepted (--default)",
+            block.region_record = DecisionRecord(
+                decision=Decision.COUNT,
+                rule_id=block.region_record.rule_id or "R-CAPTION",
+                confidence=0.6,
+                reason="Include-everything mode counted visual elements",
+                source="default",
             )
         print(green(f"  {len(caption_blocks)} caption(s)/visual element(s) auto-counted."))
         return True
@@ -410,8 +424,9 @@ def resolve_footnotes(document: Document, auto_accept: bool) -> bool:
             fn.answer = "count"
             fn.answer_record = DecisionRecord(
                 decision=Decision.COUNT,
-                rule_id="F-AUTO", confidence=0.6,
-                reason="Auto-accepted", source="manual",
+                rule_id="F-DEFAULT", confidence=0.6,
+                reason="Include-everything mode counted footnotes",
+                source="default",
             )
         print(green(f"  {len(document.footnotes)} footnote(s) auto-counted."))
         return True
@@ -558,6 +573,10 @@ def resolve_all(document: Document, auto_accept: bool = False,
                 suggestions_only: bool = False) -> None:
     if suggestions_only:
         apply_suggestions(document)
+        # A suggested table answer reclassifies cell spans and can wipe
+        # I-CITATION records applied in _prepare. Exclusions are additive
+        # and idempotent, so restore them here for every caller.
+        apply_citation_exclusions(document)
         return
     auto_accept = resolve_appendixes(document, auto_accept)
     auto_accept = resolve_text_boxes(document, auto_accept)
@@ -565,6 +584,7 @@ def resolve_all(document: Document, auto_accept: bool = False,
     auto_accept = resolve_captions(document, auto_accept)
     auto_accept = resolve_footnotes(document, auto_accept)
     resolve_citations(document, auto_accept=auto_accept)
+    apply_citation_exclusions(document)
 
 
 # ---------------------------------------------------------------------------

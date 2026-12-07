@@ -29,8 +29,8 @@ The other 10% is where the terminal comes in:
   `--report json` flag writes a full audit log you can open in any text
   editor.
 - **You want to see the HTML preview without committing to decisions.**
-  `--preview-only` shows the colour-coded document with the *default*
-  decisions applied, and doesn't ask you anything.
+  `--preview-only` shows the colour-coded document with the tool's
+  suggested decisions applied, and doesn't save anything.
 - **You want to compare against a previous run.** `--check` shows
   what changed since last time.
 - **You're processing several documents.** Script the loop.
@@ -52,28 +52,21 @@ to work:
 
 There are two ways to get there.
 
-### Windows — the easy way
-
-There should be an `open-terminal.bat` file in the same folder as
-`qcaa_word_count.py`. **Double-click it.**
-
-A Command Prompt window opens with `(.venv)` at the start of the prompt,
-already inside the tool's folder. Every command in this guide works
-directly from here. Type `exit` when you're done.
-
-If `open-terminal.bat` isn't there, use the manual method below.
-
-### Windows — the manual way
+### Windows
 
 1. Open **File Explorer** and navigate to the folder containing
    `qcaa_word_count.py`
 2. Click the address bar at the top
 3. Type `cmd` and press Enter
 
-A Command Prompt opens in that folder. Then:
+A Command Prompt opens in that folder. Create and activate the
+environment once (the launcher uses your normal Python and does not
+create one for you):
 
 ```
+py -3 -m venv .venv
 .venv\Scripts\activate.bat
+python -m pip install -r requirements.txt
 ```
 
 You should see `(.venv)` appear at the start of the prompt. Confirm
@@ -87,20 +80,15 @@ You should see `Python 3.15.x` (or whichever version you installed).
 If you get "Python is not recognised", see [Troubleshooting](#troubleshooting)
 at the bottom.
 
-### macOS — the easy way
-
-Double-click `open-terminal.command`. A Terminal window opens with
-the venv active. Type `exit` when done.
-
-If it's missing, use the manual method.
-
-### macOS — the manual way
+### macOS
 
 Open Terminal, then:
 
 ```bash
 cd /path/to/your/qcaa-word-count
+python3 -m venv .venv
 source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
 Replace `/path/to/your/qcaa-word-count` with wherever you extracted the
@@ -169,9 +157,10 @@ Now you have a template. Add flags after the path.
 python qcaa_word_count.py "your-file.docx" --summary
 ```
 
-**What it does**: auto-accepts every suggestion (same as picking option
-`[1]` from the menu), skips the HTML preview entirely, and prints only
-the final count. No prompts, no report, no browser window.
+**What it does**: applies the tool's **suggested defaults** — the same
+starting state as `--review` — skips the HTML preview and the report,
+and prints only the final count. No prompts, no browser window. Use
+`--include-all` if you specifically want the count-everything result.
 
 **Output**:
 ```
@@ -179,16 +168,17 @@ your-file.docx    1083
 ```
 
 **When to use it**:
-- You're editing a draft and want a quick check: *"did I go over the limit?"*
+- You're editing a draft and want a quick best-estimate check:
+  *"did I go over the limit?"*
 - You're scripting. `--summary` is designed to be pipeable.
-- You want the count without committing to any decisions — because
-  `--summary` uses the default (count-everything) behaviour.
+- You want the count without committing to any decisions.
 
 **What you lose**: the HTML preview, the report, and the chance to
 override decisions. It's a "just tell me the number" mode.
 
-**Does it save decisions?** Yes, by default. If you don't want it to,
-add `--no-save`.
+**Does it save decisions?** It writes the section snapshot used by
+`--check`, but it never saves a suggestion as a human decision. Add
+`--no-save` to write nothing at all.
 
 ### `--preview-only` — see the colour-coded document without answering prompts
 
@@ -196,20 +186,21 @@ add `--no-save`.
 python qcaa_word_count.py "your-file.docx" --preview-only
 ```
 
-**What it does**: runs the whole pipeline with the tool's suggestions
-applied, generates the HTML preview, opens it in the browser and keeps the
-tool running so you can make decisions there. No terminal report and no
-prompts.
+**What it does**: runs the whole pipeline with the tool's **suggested
+defaults** applied, generates the HTML preview, opens it in the browser
+and keeps the tool running so you can inspect how each change affects the
+count. It does **not** save decisions and does **not** print the full
+terminal report; it ends with a one-line total.
 
 **When to use it**:
 - You want to see what the tool *would* do before committing to specific
   decisions.
 - You're showing the tool to someone else and don't want a wall of prompts.
-- You want to look at the colour-coded document and fix the decisions that
-  are wrong, all in one pass.
+- You want to look at the colour-coded document and check the ambiguous
+  decisions before running `--review`.
 
-**The workflow**: `--preview-only` → review in the browser → press Done → the
-terminal prints the final report.
+**The workflow**: `--preview-only` → inspect in the browser → press Done →
+note the total. Run `--review` when you want those choices saved.
 
 ### `--check` — compare against the last run
 
@@ -288,13 +279,14 @@ HTML preview as a plain file. Use it if the interactive session can't start
 python qcaa_word_count.py "your-file.docx" --include-all
 ```
 
-**What it does**: same as `--summary` for decisions (auto-accepts),
-but still shows the full report and HTML preview.
+**What it does**: auto-accepts everything (tables, appendixes,
+captions, footnotes), then runs the full output pipeline: colour-coded
+HTML preview and the terminal report. It does **not** open the live
+review session.
 
-**Difference from `--summary`**: `--summary` prints one line and exits.
-`--include-all` runs the full output pipeline. Use `--include-all` when
-you want the count *and* the colour-coded document but don't want to
-answer prompts.
+**Difference from `--summary`**: `--summary` applies the tool's
+suggested defaults and prints one line. `--include-all` is the explicit
+count-everything mode and still shows the full report and HTML preview.
 
 ---
 
@@ -366,8 +358,10 @@ The JSON is large (every word is a separate entry) but it's the
 complete picture. Open it in VS Code, Notepad++, or any text editor.
 
 `--report csv` writes the same data as comma-separated values, which
-opens cleanly in Excel or Google Sheets. The CSV is per-word rows with
-`block_index, span_text, span_type, decision, rule, reason` columns.
+opens cleanly in Excel or Google Sheets. The CSV is per-span rows with
+`block_index, span_text, span_type, decision, rule, reason, location`
+columns. `location` is `block`, `table N rXcY`, or `footnote N` /
+`endnote N`, so table-cell and footnote decisions are auditable too.
 Useful for filtering: *"show me every span where rule is `I-EQUATION`"*.
 
 ### `--report-path` — write the log somewhere else
@@ -551,10 +545,11 @@ you're just counting, you don't need them).
 
 ## What each mode *doesn't* do
 
-- **`--summary` doesn't save the HTML preview.** If you want the
-  colour-coded document, use `--preview-only` or the default mode.
-- **`--preview-only` doesn't print a report in the terminal.** The report is
-  printed by the normal modes after you finish the browser session.
+- **`--summary` doesn't save the HTML preview or a human decision.**
+  If you want the colour-coded document, use `--preview-only` or the
+  default mode.
+- **`--preview-only` doesn't save decisions and doesn't print the full
+  report.** It ends with a one-line total; run `--review` to commit.
 - **`--check` needs a previous run.** The first `--check` on a new file
   prints nothing because there's nothing to compare against.
 - **`--reset` deletes the saved decisions.** If you have a good set of
@@ -635,7 +630,7 @@ Deletes the saved decisions and re-runs from scratch.
 |---|---|
 | Run interactively (from terminal) | `python qcaa_word_count.py "file.docx" --review` |
 | Just the count, one line | `python qcaa_word_count.py "file.docx" --summary` |
-| Preview and decide in the browser | `python qcaa_word_count.py "file.docx" --preview-only` |
+| Preview suggestions without saving | `python qcaa_word_count.py "file.docx" --preview-only` |
 | Compare with last run | `python qcaa_word_count.py "file.docx" --check` |
 | Full report, no prompts | `python qcaa_word_count.py "file.docx" --include-all` |
 | Answer prompts in the terminal | `python qcaa_word_count.py "file.docx" --review --no-serve` |

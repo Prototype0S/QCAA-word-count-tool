@@ -107,17 +107,23 @@ def save_decisions(document: Document, docx_path: str,
         h = _table_hash(t)
         occurrence = table_seen[h]
         table_seen[h] += 1
-        if t.answer is None:
+        # Only a human answer (or a decision loaded from a previous save)
+        # is persisted. A tool suggestion or an include-everything default
+        # must be recomputed, not frozen into the next review.
+        if t.answer is None or t.answer_record.source != "manual":
             continue
         tables.append({
             "text_hash": h,
             "occurrence": occurrence,
             "answer": t.answer.value,
+            "source": t.answer_record.source,
         })
 
     footnotes = []
     for fn in document.footnotes:
-        if fn.answer is None:
+        # Same rule as tables: a suggestion or blanket default is not a
+        # saved user decision.
+        if fn.answer is None or fn.answer_record.source != "manual":
             continue
         footnotes.append({
             "uid": fn.uid,
@@ -125,6 +131,7 @@ def save_decisions(document: Document, docx_path: str,
             "kind": fn.kind,
             "text_hash": _footnote_hash(fn),
             "answer": fn.answer,
+            "source": fn.answer_record.source,
         })
 
     citations_manual = [
@@ -312,6 +319,9 @@ def _load_v1_blocks(document: Document, payload: dict, stats: dict) -> None:
         if not h or h not in blocks_by_hash:
             stats["skipped"] += 1
             continue
+        if _is_legacy_auto_block(saved):
+            stats["skipped"] += 1
+            continue
         block = blocks_by_hash.pop(h)
         try:
             decision = Decision(saved["decision"])
@@ -322,6 +332,20 @@ def _load_v1_blocks(document: Document, payload: dict, stats: dict) -> None:
             block, decision, saved.get("rule_id"), saved.get("reason"),
         )
         stats["restored"] += 1
+
+
+# Reasons written by older include-everything runs. Those decisions were
+# stored as "manual" by mistake; they must not suppress a later review's
+# own suggestion (an appendix was the common case). Explicit per-item
+# "user chose include everything" reasons are deliberately not matched.
+_LEGACY_AUTO_REASONS = frozenset({
+    "Auto-accepted (--default)",
+    "Auto-accepted text box",
+})
+
+
+def _is_legacy_auto_block(saved: dict) -> bool:
+    return str(saved.get("reason") or "") in _LEGACY_AUTO_REASONS
 
 
 def _occurrence(value) -> int | None:
@@ -361,6 +385,9 @@ def _load_v2_blocks(document: Document, payload: dict, stats: dict) -> None:
         if not h or not region:
             stats["skipped"] += 1
             continue
+        if _is_legacy_auto_block(saved):
+            stats["skipped"] += 1
+            continue
         key = (h, region)
         candidates = blocks_by_key.get(key, [])
         occurrence = _occurrence(saved.get("occurrence", 0))
@@ -392,6 +419,11 @@ def _load_tables(document: Document, payload: dict, stats: dict) -> None:
         if not h or h not in tables_by_hash:
             stats["skipped"] += 1
             continue
+        # Files written before the source field existed are assumed to be
+        # human answers; a tool/default source is never authoritative.
+        if saved.get("source", "manual") != "manual":
+            stats["skipped"] += 1
+            continue
         candidates = tables_by_hash[h]
         occurrence = _occurrence(saved.get("occurrence", 0))
         if occurrence is None or occurrence >= len(candidates):
@@ -409,6 +441,7 @@ def _load_tables(document: Document, payload: dict, stats: dict) -> None:
         apply_table_answer(
             table, answer,
             reason="Restored from saved decisions",
+            source="manual",
         )
         stats["restored"] += 1
 
@@ -429,6 +462,9 @@ def _load_footnotes(document: Document, payload: dict, stats: dict) -> None:
         if uid not in fns_by_uid:
             stats["skipped"] += 1
             continue
+        if saved.get("source", "manual") != "manual":
+            stats["skipped"] += 1
+            continue
         fn = fns_by_uid[uid]
         if _footnote_hash(fn) != saved.get("text_hash"):
             stats["mismatched"] += 1
@@ -438,6 +474,15 @@ def _load_footnotes(document: Document, payload: dict, stats: dict) -> None:
             stats["skipped"] += 1
             continue
         fn.answer = answer
+        # Mark it manual so a later save keeps the restored human answer.
+        fn.answer_record = DecisionRecord(
+            decision=(Decision.COUNT if answer == "count"
+                      else Decision.EXCLUDE),
+            rule_id="F-RESTORED",
+            confidence=1.0,
+            reason="Restored from saved decisions",
+            source="manual",
+        )
         stats["restored"] += 1
 
 

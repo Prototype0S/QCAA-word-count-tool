@@ -13,6 +13,7 @@ import re
 import sys
 from pathlib import Path
 
+from .. import __version__
 from ..helpers import (
     classify_span, heading_level_from_style, is_equation_heavy_block, tokenize,
 )
@@ -170,7 +171,10 @@ def _citation_ranges(document: Document) -> dict[int, list[tuple[int, int, str]]
     if not texts:
         return {}
     out: dict[int, list[tuple[int, int, str]]] = {}
-    for block in document.blocks:
+    blocks = list(document.blocks)
+    for table in document.tables:
+        blocks.extend(table.iter_cells())
+    for block in blocks:
         ranges = []
         for ctext in texts:
             for m in re.finditer(re.escape(ctext), block.text, re.IGNORECASE):
@@ -256,7 +260,7 @@ def _table_evidence_html(table) -> str:
     )
 
 
-def _table_html(table) -> str:
+def _table_html(table, citation_ranges_by_block=None) -> str:
     rows = []
     for r_idx, row in enumerate(table.rows):
         cells = []
@@ -268,11 +272,17 @@ def _table_html(table) -> str:
             last = 0
             text = cell.text
             equation_heavy = is_equation_heavy_block(cell)
+            ranges = (citation_ranges_by_block or {}).get(cell.block_index)
             for span in cell.spans:
                 s, e = span.source.char_start, span.source.char_end
                 if s > last:
                     parts.append(html.escape(text[last:s]))
-                parts.append(_span_html(span, equation_heavy=equation_heavy))
+                cite = None
+                if span.decision_record.rule_id == "I-CITATION":
+                    cite = _citation_for_span(span, ranges)
+                parts.append(_span_html(
+                    span, equation_heavy=equation_heavy, citation_text=cite,
+                ))
                 last = e
             if last < len(text):
                 parts.append(html.escape(text[last:]))
@@ -439,7 +449,8 @@ def _build_statistics_html(stats: dict, result: dict) -> str:
 # Summary text
 # ---------------------------------------------------------------------------
 
-def _build_summary_text(document: Document, result: dict) -> str:
+def _build_summary_text(document: Document, result: dict,
+                        stats: dict | None = None) -> str:
     lines = [
         f"QCAA word count: {result['total']}",
         f"File: {document.filename}",
@@ -452,7 +463,8 @@ def _build_summary_text(document: Document, result: dict) -> str:
             f"Citations excluded: {cit.get('auto', 0) + cit.get('manual', 0)}"
         )
 
-    stats = compute_statistics(document, result)
+    if stats is None:
+        stats = compute_statistics(document, result)
     sections = stats.get("sections", [])
     if sections:
         total_counted = result["total"] or 1
@@ -513,17 +525,17 @@ def build_analysis_fragments(document: Document, result: dict) -> dict[str, str]
     these fragments on every change, so the statistics can never drift
     away from the headline total.
     """
+    stats = compute_statistics(document, result)
     return {
         "banner": _banner_html(result),
         "stats_rows": _stats_rows_html(document, result),
-        "statistics": _build_statistics_html(
-            compute_statistics(document, result), result),
+        "statistics": _build_statistics_html(stats, result),
         "tables": _tables_breakdown_html(result),
         "sections": _sections_html(document),
         "footnotes": _footnotes_html(document),
         "citations": _citations_html(document),
         "notices": _notices_html(document),
-        "summary": _build_summary_text(document, result),
+        "summary": _build_summary_text(document, result, stats),
     }
 
 
@@ -704,16 +716,16 @@ def _sections_html(document: Document) -> str:
     runs: list[dict] = []
     prev_region = None
     prev_decision = None
-    prev_index = None
 
     for block in document.blocks:
         if block.region not in _REGION_LABELS:
             prev_region = None
             continue
         decision = block.region_record.decision.value
-        if (prev_region == block.region and prev_decision == decision
-                and prev_index is not None
-                and block.block_index == prev_index + 1):
+        # Consecutive blocks in the same region/decision are one run.
+        # Requiring contiguous block_index split a section whenever a
+        # table (which has its own insertion index) sat between blocks.
+        if prev_region == block.region and prev_decision == decision:
             run = runs[-1]
             run["blocks"].append(block.block_index)
             run["words"] += _countable_words(block)
@@ -726,7 +738,6 @@ def _sections_html(document: Document) -> str:
             })
         prev_region = block.region
         prev_decision = decision
-        prev_index = block.block_index
 
     if not runs:
         return ""
@@ -855,7 +866,7 @@ def build_html_preview(document: Document, result: dict,
                 obj, cite_map.get(obj.block_index),
             ))
         else:
-            body.append(_table_html(obj))
+            body.append(_table_html(obj, cite_map))
     body_html = "\n".join(body) or "<p><em>(No content)</em></p>"
 
     # Confidence summary (shown in the FINAL WORD COUNT panel)
@@ -866,6 +877,7 @@ def build_html_preview(document: Document, result: dict,
 
     return _fill(_template(), {
         "filename": html.escape(document.filename or ""),
+        "version": html.escape(__version__),
         "total": str(result["total"]),
         "banner_html": fragments["banner"],
         "stats_rows": fragments["stats_rows"],
@@ -894,7 +906,13 @@ def write_html_preview(document: Document, result: dict,
     if output_path is None:
         base = os.path.splitext(document.filename or "preview")[0]
         output_path = f"{base}_qcaa_preview.html"
-    Path(output_path).write_text(html_text, encoding="utf-8")
+    try:
+        Path(output_path).write_text(html_text, encoding="utf-8")
+    except OSError as exc:
+        # A read-only/locked folder must not throw away a finished count.
+        print(f"warning: could not write {output_path}: {exc}",
+              file=sys.stderr)
+        return ""
     if open_browser:
         _open_in_browser(Path(output_path))
     return output_path

@@ -323,7 +323,7 @@ python theme-preview/build.py
 ```
 
 It writes `theme-preview/<name>.html` (`forest-dark`, `indigo-dark`,
-`teal-dark`, `forest-light`) built from `qcqa_stress_test.docx`, by injecting
+`teal-dark`, `forest-light`) built from `qcaa_stress_test.docx`, by injecting
 only the custom properties above, plus a matching `.png` if you render them with
 Edge/Chrome headless:
 
@@ -368,7 +368,7 @@ fine, a re-parse is not.
 - **Parity harness (build this first).** A Rust binary and the Python module
   both emit, per document: total, every bucket, every table/footnote/citation
   decision, and `unresolved` counts. Diff the JSON. Run it over
-  `qcqa_stress_test.docx` plus a corpus of real reports. Any divergence is a
+  `qcaa_stress_test.docx` plus a corpus of real reports. Any divergence is a
   porting bug, and you will find them in minutes instead of after a term of
   wrong counts.
 - **Port the 128 existing tests verbatim** where they are pure rule tests;

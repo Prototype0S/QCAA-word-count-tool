@@ -171,6 +171,38 @@ class TestReferenceDetection(unittest.TestCase):
             "The pattern continued."
         ))
 
+    def test_single_trailing_reference_entry_is_excluded(self):
+        from qcaa_word_count.model import Block, BlockType, Document, Region
+        from qcaa_word_count.regions import detect_regions
+
+        document = Document(filename="x.docx")
+        texts = [
+            "Body prose that opens the report. It has two sentences.",
+            "Smith, J. (2020). A book. Publisher.",
+        ]
+        for i, text in enumerate(texts):
+            block = Block(block_type=BlockType.PARAGRAPH, block_index=i)
+            block.raw_text = text
+            document.blocks.append(block)
+        detect_regions(document)
+        self.assertEqual(document.blocks[1].region, Region.REFERENCES)
+
+    def test_single_weak_url_line_is_not_a_reference(self):
+        from qcaa_word_count.model import Block, BlockType, Document, Region
+        from qcaa_word_count.regions import detect_regions
+
+        document = Document(filename="x.docx")
+        texts = [
+            "Body prose that opens the report. It has two sentences.",
+            "See https://example.com",
+        ]
+        for i, text in enumerate(texts):
+            block = Block(block_type=BlockType.PARAGRAPH, block_index=i)
+            block.raw_text = text
+            document.blocks.append(block)
+        detect_regions(document)
+        self.assertNotEqual(document.blocks[1].region, Region.REFERENCES)
+
 
 class TestTitlePageProse(unittest.TestCase):
     def test_short_title_is_not_prose(self):
@@ -426,6 +458,32 @@ class TestUnitAndMergeRegressions(unittest.TestCase):
             span_type, rec = classify_span(tok)
             self.assertEqual(rec.decision, Decision.COUNT, tok)
             self.assertEqual(span_type, SpanType.WORD, tok)
+
+    def test_measurement_in_parentheses_is_not_an_equation(self):
+        from qcaa_word_count.helpers import classify_span
+        from qcaa_word_count.model import Decision
+
+        # Regression: a leading bracket defeated number+unit matching, so
+        # the "°" then matched the equation rule. Temperature in brackets
+        # must count exactly like a temperature without them.
+        for tok in ("(26°C),", "40°C,", "80°C)", "(5kg),", "[37°C]"):
+            _, rec = classify_span(tok)
+            self.assertEqual(rec.rule_id, "I-MEASUREMENT", tok)
+            self.assertEqual(rec.decision, Decision.COUNT, tok)
+
+    def test_composite_units_count(self):
+        from qcaa_word_count.helpers import classify_span, is_unit_token
+        from qcaa_word_count.model import Decision
+
+        for tok in ("5m/s", "5kg/m³", "5N·m", "5J/kg·K", "5m/s²"):
+            _, rec = classify_span(tok)
+            self.assertEqual(rec.decision, Decision.COUNT, tok)
+        for tok in ("km/h", "m/s", "N·m"):
+            self.assertTrue(is_unit_token(tok), tok)
+        # Variables squared remain equations, and a prose "and/or" word
+        # is not mistaken for a unit.
+        self.assertEqual(classify_span("v²")[1].rule_id, "I-EQUATION")
+        self.assertEqual(classify_span("and/or")[1].rule_id, "I-WORD")
 
     def test_numbered_first_heading_is_body_not_title_page(self):
         import contextlib
@@ -852,6 +910,27 @@ class TestExplainAndNotices(unittest.TestCase):
                     path, "review", {}, save=False, load=False)
             self.assertTrue(document.tables[0].evidence)
             self.assertIn("evidence", result["tables"][0])
+
+    def test_first_page_header_is_reported_as_not_counted(self):
+        import contextlib
+        import io
+
+        import docx
+
+        from qcaa_word_count.pipeline import _prepare
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = f"{tmp}/first-header.docx"
+            doc = docx.Document()
+            doc.add_paragraph("Body words that should count.")
+            section = doc.sections[0]
+            section.different_first_page_header_footer = True
+            section.first_page_header.paragraphs[0].text = "First page header"
+            doc.save(path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+            self.assertTrue(any("header" in n.lower()
+                                for n in document.notices))
 
     def test_headers_and_footers_are_reported_as_not_counted(self):
         import contextlib

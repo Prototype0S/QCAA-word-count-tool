@@ -26,6 +26,12 @@ qcaa_corpus_*/
 .pytest_cache/
 10.4 Business marketing_qcaa_preview.html
 1. What is the Problem_qcaa_preview.html
+qcaa_stress_test_qcaa_decisions.json
+qcaa_stress_test_qcaa_preview.html
+qcaa_stress_test_qcaa_audit.json
+qcaa_stress_test_qcaa_audit.csv
+# Legacy misspelling of the fixture name; keep old generated artifacts
+# out of the tree too.
 qcqa_stress_test_qcaa_decisions.json
 qcqa_stress_test_qcaa_preview.html
 

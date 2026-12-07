@@ -148,9 +148,16 @@ def count_words(document: Document) -> dict:
             footnote_summary["counted"] += 1
             footnote_summary["counted_words"] += counted
         elif fn.answer == "exclude":
-            buckets["footnotes (bibliographic)"] += len(spans)
+            # Report countable words, not raw tokens: a bibliographic note
+            # full of years/pages would otherwise claim far more "words"
+            # than the same note would add if it were counted.
+            countable = sum(
+                1 for span in spans
+                if classify_span(span.text)[1].decision == Decision.COUNT
+            )
+            buckets["footnotes (bibliographic)"] += countable
             footnote_summary["excluded"] += 1
-            footnote_summary["excluded_words"] += len(spans)
+            footnote_summary["excluded_words"] += countable
         else:
             unresolved_footnotes += 1
             unresolved_spans += len(spans)

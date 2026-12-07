@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-QCAA Word Count Tool (v5)
-=========================
+QCAA Word Count Tool (v6.3.0)
+==============================
 
 A Python tool that estimates the QCAA word count of a .docx response,
 applying the official QCAA word-length rules and letting the user
@@ -49,7 +49,7 @@ SOURCE LAYOUT
     qcaa_word_count/footnotes.py  # footnote extraction
     qcaa_word_count/interactive.py # user prompts
     qcaa_word_count/count.py      # walk the decision map
-    qcaa_word_count/output.py     # ANSI + HTML + export
+    qcaa_word_count/output/       # ANSI + HTML + report + analysis + export
     qcaa_word_count/cli.py        # argparse + run()
     tests/test_pipeline.py        # end-to-end tests
 

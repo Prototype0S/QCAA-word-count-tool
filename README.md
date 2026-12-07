@@ -28,8 +28,8 @@ I've made sure to try to make it super user friendly, using rich text to add col
   (`3/4/2026`) while keeping abbreviations, units and chemical formulas
   (`kg`, `KOH`, `LPG`, `37kg`, `20 m²`)
 - Excludes web links and email addresses (`https://…`, `test@example.com`)
-- Reads footnotes/endnotes directly from the file and asks once whether
-  they're bibliography-only
+- Reads footnotes/endnotes directly from the file and asks whether each
+  one is bibliography-only
 - Detects text inserted via Word's built-in Citation tool (or
   EndNote/Zotero), **and** typed-out citations like `(Smith, 2020)` or
   `Smith (2020)` — listing each unique one so you can undo a false positive
@@ -47,7 +47,9 @@ what counts toward the word length of a response and what does not. Headings,
 quotations, information tables, commentary footnotes, abbreviations, units and
 chemical formulae count; title pages, references, raw-data tables, captions,
 numbers, symbols, equations, in-text citations and supplementary appendixes do
-not.
+not. Text inside a figure or diagram is treated as a visual element: editable
+drawing text is reported in the "Not counted" panel rather than guessed at
+(see the limitations below).
 
 This is a word-length tool. It does not measure or estimate anything else about
 a response.
@@ -57,11 +59,20 @@ a response.
 - Citations in a format the pattern-matcher doesn't recognise (it looks for
   `(Author, Year)` / `Author (Year)` shapes — numbered styles like `[1]`
   aren't currently covered) **I do not have plans currently to add support for styles OTHER THAN APA 7**
-- Text inside floating text boxes, or a table nested inside another table
-  (both are edge cases python-docx doesn't expose directly)
-
-- Struct-based exclusion (Contents/References/etc.) relies on the section titles **actually** using Word's **Heading 1/2/3...** paragraph styles. If a
-document was drafted in Google Docs and pasted into Word without reapplying heading styles, **none of that structural detection will fire — apply real heading styles first.**
+- Text drawn inside images/charts (there is no extractable text in a
+  scanned image). Text in editable drawing shapes is reported in the
+  "Not counted" panel but is deliberately not counted as response text.
+- A figure/diagram is treated as a visual element. If it carries
+  information your marker counts, add that information as body text or
+  override the surrounding decision.
+- Headers and footers of every kind (default, first-page, odd/even) are
+  ignored and reported, never counted.
+- Struct-based exclusion (Contents/References/etc.) is strongest when the
+  section titles use Word's **Heading 1/2/3...** paragraph styles. The
+  tool also falls back to short typed headings, trailing reference
+  detection and a title-page rescue, but a document pasted from Google
+  Docs without heading styles is still the least reliable case — apply
+  real heading styles first.
 
 ## Installation
 

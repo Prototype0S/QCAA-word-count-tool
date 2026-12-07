@@ -922,5 +922,218 @@ class TestDecisionLog(unittest.TestCase):
             self.assertIn("blocks", json_out)
 
 
+class TestAuditFixes(unittest.TestCase):
+    """Regressions for the full audit: provenance, override order, export."""
+
+    def test_word_override_inside_a_table_survives_a_table_override(self):
+        from qcaa_word_count.pipeline import _prepare, recompute_with_overrides
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            doc.add_paragraph("Some prose here.")
+            table = doc.add_table(rows=1, cols=1)
+            table.cell(0, 0).text = "someword"
+            doc.save(path)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+            span = document.tables[0].rows[0][0].spans[0]
+            sid = f"{span.source.block_index}:{span.source.char_start}"
+            with contextlib.redirect_stdout(io.StringIO()):
+                _, result = recompute_with_overrides(
+                    path, "review",
+                    {"tables": {"0": "count_all"}, "spans": {sid: "exclude"}},
+                    save=False, load=False,
+                )
+            # heading (1) + prose (3) + table word excluded = 4.
+            self.assertEqual(result["total"], 4)
+
+    def test_auto_accept_is_not_saved_as_manual(self):
+        from qcaa_word_count.interactive import resolve_all
+        from qcaa_word_count.pipeline import _prepare
+        from qcaa_word_count.state import load_decisions, save_decisions
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            doc.add_paragraph("Body prose here.")
+            doc.add_heading("Appendix A", level=1)
+            doc.add_paragraph("Appendix words here.")
+            doc.save(path)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+                resolve_all(document, auto_accept=True)
+            appendix = [b for b in document.blocks
+                        if b.region.value == "appendix"]
+            self.assertTrue(appendix)
+            self.assertTrue(all(b.region_record.source == "default"
+                                for b in appendix))
+
+            save_path = os.path.join(tmp, "d.json")
+            save_decisions(document, path, save_path=save_path,
+                           total=1)
+            with open(save_path, encoding="utf-8") as f:
+                payload = json.load(f)
+            self.assertEqual(payload["blocks"], [])
+            self.assertEqual(payload["tables"], [])
+            self.assertEqual(payload["footnotes"], [])
+
+            # A fresh review still asks about (and defaults to excluding)
+            # the appendix.
+            with contextlib.redirect_stdout(io.StringIO()):
+                fresh = _prepare(path)
+            load_decisions(fresh, save_path, docx_path=path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                resolve_all(fresh, suggestions_only=True)
+            for block in fresh.blocks:
+                if block.region.value == "appendix":
+                    self.assertEqual(
+                        block.region_record.decision.value, "exclude")
+
+    def test_legacy_auto_accept_block_is_ignored_on_load(self):
+        from qcaa_word_count.model import Decision
+        from qcaa_word_count.pipeline import _prepare
+        from qcaa_word_count.state import load_decisions, save_decisions
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            doc.add_paragraph("Body prose here.")
+            doc.add_heading("Appendix A", level=1)
+            doc.add_paragraph("Appendix words here.")
+            doc.save(path)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+            appendix = next(b for b in document.blocks
+                            if b.region.value == "appendix")
+            appendix.region_record.as_manual_override(
+                Decision.COUNT, reason="Auto-accepted (--default)")
+            save_path = os.path.join(tmp, "d.json")
+            save_decisions(document, path, save_path=save_path, total=1)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                fresh = _prepare(path)
+            stats = load_decisions(fresh, save_path, docx_path=path)
+            self.assertEqual(stats["restored"], 0)
+            for block in fresh.blocks:
+                if block.region.value == "appendix":
+                    self.assertNotEqual(
+                        block.region_record.source, "manual")
+
+    def test_summary_uses_suggestions_not_count_everything(self):
+        from qcaa_word_count.pipeline import run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            doc.add_paragraph("Body prose here.")
+            doc.add_heading("Appendix A", level=1)
+            doc.add_paragraph("Appendix words here.")
+            table = doc.add_table(rows=1, cols=1)
+            table.cell(0, 0).text = "42"
+            doc.save(path)
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = run(path, mode="summary", open_browser=False,
+                         save=False, serve=False)
+            self.assertEqual(rc, 0)
+            # suggestion defaults: heading + prose (4); appendix and the
+            # raw-data table are excluded.
+            self.assertIn("\t4", out.getvalue())
+
+    def test_suggestions_restore_citations_inside_tables(self):
+        from qcaa_word_count.interactive import resolve_all
+        from qcaa_word_count.pipeline import _prepare
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            table = doc.add_table(rows=1, cols=1)
+            table.cell(0, 0).text = "Claim (Smith, 2020)"
+            doc.save(path)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+                resolve_all(document, suggestions_only=True)
+            rules = [s.decision_record.rule_id
+                     for cell in document.tables[0].iter_cells()
+                     for s in cell.spans]
+            self.assertIn("I-CITATION", rules)
+
+    def test_export_includes_table_cells_and_footnote_spans(self):
+        from qcaa_word_count.interactive import resolve_all
+        from qcaa_word_count.model import Footnote
+        from qcaa_word_count.output import export_decisions
+        from qcaa_word_count.pipeline import _prepare
+        from qcaa_word_count.count import count_words
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            table = doc.add_table(rows=1, cols=1)
+            table.cell(0, 0).text = "Cell words"
+            doc.save(path)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+                resolve_all(document, suggestions_only=True)
+            document.footnotes.append(Footnote(
+                footnote_id="1", text="A commentary note.",
+                kind="footnote", suggestion="commentary",
+            ))
+            document.footnotes[0].answer = "count"
+            result = count_words(document)
+
+            payload = json.loads(export_decisions(
+                document, result, format="json"))
+            self.assertEqual(
+                payload["tables"][0]["cells"][0]["text"], "Cell words")
+            self.assertTrue(payload["tables"][0]["cells"][0]["spans"])
+            self.assertTrue(payload["footnotes"][0]["spans"])
+
+            csv_text = export_decisions(document, result, format="csv")
+            self.assertIn("table 1 r0c0", csv_text)
+            self.assertIn("footnote 1", csv_text)
+
+    def test_table_citation_is_tagged_for_recolouring(self):
+        from qcaa_word_count.interactive import resolve_all
+        from qcaa_word_count.output.html import build_html_preview
+        from qcaa_word_count.pipeline import _prepare
+        from qcaa_word_count.count import count_words
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.docx")
+            doc = DocxDocument()
+            doc.add_heading("Introduction", level=1)
+            table = doc.add_table(rows=1, cols=1)
+            table.cell(0, 0).text = "Claim (Smith, 2020)"
+            doc.save(path)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                document = _prepare(path)
+                resolve_all(document, suggestions_only=True)
+            html_text = build_html_preview(document, count_words(document))
+            table_html = html_text.split('data-table-index="0"', 1)[1]
+            self.assertIn('data-citation="(Smith, 2020)"', table_html)
+
+    def test_report_flags_are_rejected_for_summary(self):
+        from qcaa_word_count.cli import main
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["--summary", "--report", "json", "anything.docx"])
+        self.assertEqual(ctx.exception.code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

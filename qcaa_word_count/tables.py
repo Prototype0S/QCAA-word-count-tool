@@ -8,7 +8,9 @@ from .model import (
     Decision, DecisionRecord, Table, TableAnswer, TableClass,
 )
 
-CALC_OPERATOR_CHARS = set("+-*/=×÷^<>≤≥≈√")
+# "-" is deliberately absent: a hyphen is ordinary prose ("well-known",
+# "low-speed") and was pushing information tables into CALCULATION.
+CALC_OPERATOR_CHARS = set("+*/=×÷^<>≤≥≈√")
 # A cell "reads as prose" when it holds at least two words. Requiring
 # three missed short cells ("Flying wing", "Low drag"), which pushed
 # information tables into AMBIGUOUS and then into a suggested exclude.
@@ -107,6 +109,10 @@ def apply_table_answer(table: Table, answer: TableAnswer, reason: str,
         for cell in table.iter_cells():
             equation_heavy = is_equation_heavy_block(cell)
             for span in cell.spans:
+                # A per-word toggle is a human decision and outranks the
+                # table-level answer (the preview already behaves this way).
+                if span.decision_record.source == "manual":
+                    continue
                 span_type, rec = classify_span(
                     span.text,
                     equation_heavy=equation_heavy,
@@ -123,6 +129,8 @@ def apply_table_answer(table: Table, answer: TableAnswer, reason: str,
     elif answer == TableAnswer.EXCLUDE_ALL:
         for cell in table.iter_cells():
             for span in cell.spans:
+                if span.decision_record.source == "manual":
+                    continue
                 span.decision_record = DecisionRecord(
                     decision=Decision.EXCLUDE,
                     rule_id="T-EXCLUDE-ALL",
@@ -142,6 +150,8 @@ def apply_table_answer(table: Table, answer: TableAnswer, reason: str,
                 if in_header:
                     equation_heavy = is_equation_heavy_block(cell)
                     for span in cell.spans:
+                        if span.decision_record.source == "manual":
+                            continue
                         span_type, rec = classify_span(
                             span.text,
                             equation_heavy=equation_heavy,
@@ -152,6 +162,8 @@ def apply_table_answer(table: Table, answer: TableAnswer, reason: str,
                         span.decision_record = rec
                 else:
                     for span in cell.spans:
+                        if span.decision_record.source == "manual":
+                            continue
                         span.decision_record = DecisionRecord(
                             decision=Decision.EXCLUDE,
                             rule_id="T-DATA-ROW",

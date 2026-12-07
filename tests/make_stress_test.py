@@ -182,8 +182,8 @@ def main():
                   "the user decides to include it. This paragraph contains "
                   "the number 999 and the formula y = 2x + 1.")
 
-    doc.save("qcqa_stress_test.docx")
-    print("Created qcqa_stress_test.docx")
+    doc.save("qcaa_stress_test.docx")
+    print("Created qcaa_stress_test.docx")
 
 
 if __name__ == "__main__":

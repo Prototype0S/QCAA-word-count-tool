@@ -154,14 +154,15 @@ Tests (stdlib `unittest`, no pytest):
 python -m unittest discover -s tests -q
 ```
 
-`tests/make_stress_test.py` regenerates `qcqa_stress_test.docx`, the fixture
+`tests/make_stress_test.py` regenerates `qcaa_stress_test.docx`, the fixture
 that exercises every rule at once.
 
 ## 7. Known limitations (do not "fix" by guessing)
 
 - **Text inside images is invisible.** Charts, diagrams and scanned figures
-  have no extractable text in a `.docx`. The tool counts `w:drawing` nodes and
-  reports how many contain text, and nothing more. OCR is out of scope.
+  have no extractable text in a `.docx`. The tool counts `w:drawing` nodes,
+  reports how many contain text and lists that text in the "Not counted"
+  panel; it never counts it. OCR and layout inference are out of scope.
 - **In-text citations are APA 7 only.** Numbered and footnote-marker styles
   are not detected; that is a documented decision, not an oversight.
 - **Region detection leans on Word heading styles.** A document pasted from

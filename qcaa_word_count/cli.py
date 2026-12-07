@@ -95,23 +95,37 @@ def _startup_choice() -> str | None:
         print(red("Please type a number between 1 and 5."))
 
 
+def _ask_path() -> str | None:
+    """Paste-a-path fallback when no GUI file picker is available."""
+    try:
+        raw = input("Paste the path to your .docx file: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return None
+    return raw.strip('"').strip("'") or None
+
+
 def _pick_file() -> str | None:
     try:
         import tkinter as tk
         from tkinter import filedialog
     except Exception:
-        return None
-    root = tk.Tk()
-    root.withdraw()
+        # Headless / tkinter not installed: README promises a paste prompt.
+        return _ask_path()
     try:
-        root.attributes("-topmost", True)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.attributes("-topmost", True)
+        except Exception:
+            pass
+        path = filedialog.askopenfilename(
+            title="Select your Word document",
+            filetypes=[("Word documents", "*.docx"), ("All files", "*.*")],
+        )
+        root.destroy()
     except Exception:
-        pass
-    path = filedialog.askopenfilename(
-        title="Select your Word document",
-        filetypes=[("Word documents", "*.docx"), ("All files", "*.*")],
-    )
-    root.destroy()
+        # A broken display server is the same as no picker.
+        return _ask_path()
     return path or None
 
 
@@ -274,10 +288,9 @@ def main(argv: list[str] | None = None) -> int:
 
     # These modes return before the export step, so asking for a report
     # silently produced no file. Refuse instead of ignoring the flag.
-    if args.report and mode in ("summary", "preview") and not args.serve:
-        parser.error(f"--report has no effect with --{mode} "
-                     f"and --no-serve; run --check, --review or "
-                     f"--include-all instead")
+    if args.report and mode in ("summary", "preview"):
+        parser.error(f"--report has no effect with --{mode}; "
+                     f"run --check, --review or --include-all instead")
     if args.report_path and not args.report:
         parser.error("--report-path needs --report json (or csv)")
 

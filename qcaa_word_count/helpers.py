@@ -283,14 +283,6 @@ _URL_RE = re.compile(
     re.IGNORECASE,
 )
 
-# A token that *contains* a URL but isn't purely one (e.g. "(see
-# https://example.com)"). Rare, but treat the same as a URL — 0 words.
-_URL_SUBSTRING_RE = re.compile(
-    r"https?://\S+|www\.\S+",
-    re.IGNORECASE,
-)
-
-
 def is_url_token(tok: str) -> bool:
     return bool(_URL_RE.match(tok))
 
@@ -330,21 +322,19 @@ def is_date_token(tok: str) -> bool:
 
 
 def is_superscript_unit_token(tok: str) -> bool:
-    """A bare unit carrying a power: "m²", "cm³", "s⁻¹".
+    """A bare unit carrying a power: "m²", "cm³", "s⁻¹", "m/s²".
 
     "5m²" is a measurement, but when the number is separated by a space
     ("20 m²") the unit stands alone and the equation rule used to claim
     it, because a superscript digit looks like arithmetic.
     """
-    base = tok.rstrip("".join(SUPERSCRIPT_DIGITS))
+    base = tok.rstrip(_SUPERSCRIPT_CHARS)
     if base == tok or not base:
         return False
-    # Two-letter bases are unambiguous ("cm³"). A single letter is only a
-    # unit when the power makes it one: "m²" is an area, but "x²" and
-    # "v²" are variables.
-    if len(base) < 2 and base != "m":
-        return False
-    return bool(_UNIT_ONLY_RE.match(base))
+    # Single-letter bases are only units when they are known unit symbols
+    # ("m²", "s²"); "x²" and "v²" are variables. Composite bases are
+    # accepted component-by-component ("m/s²").
+    return _unit_component_ok(base) or is_compound_unit(base)
 
 
 # ---------------------------------------------------------------------------
@@ -398,7 +388,7 @@ _SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
 
 _NUMBER_UNIT_RE = re.compile(
     r"^-?(\d+(?:\.\d+)?)"
-    r"(°?[a-zA-ZµμΩω][a-zA-Z0-9/%\^Ωω" + _SUPERSCRIPTS + r"]*"
+    r"(°?[a-zA-ZµμΩω][a-zA-Z0-9/%\^·⋅Ωω" + _SUPERSCRIPTS + r"⁻⁺]*"
     r"|°"
     r"|[℃℉])$"
 )
@@ -424,6 +414,33 @@ _UNIT_SYMBOLS = (
     "°c|°|°f|℃|℉"
 )
 _UNIT_ONLY_RE = re.compile(r"^(?:" + _UNIT_SYMBOLS + r")$", re.IGNORECASE)
+
+# Composite units: "m/s", "kg/m³", "J/kg·K", "N·m". Each component is a
+# known unit symbol (optionally powered); a single-letter component is
+# only accepted from the SI/derived symbol set, so "x²" and "v²" remain
+# variables rather than units.
+_SUPERSCRIPT_CHARS = _SUPERSCRIPTS + "⁻⁺"
+_COMPOUND_UNIT_SPLIT_RE = re.compile(r"[/·⋅]")
+# Case-sensitive on purpose: "m²"/"s²" are units, but lowercase "v²",
+# "x²" and "r²" are variables. Uppercase V is the volt symbol.
+_SINGLE_UNIT_SYMBOLS = frozenset({
+    "m", "s", "g", "l", "h",
+    "A", "K", "N", "J", "W", "V", "F", "H", "C", "T", "S",
+})
+
+
+def _unit_component_ok(component: str) -> bool:
+    component = component.rstrip(_SUPERSCRIPT_CHARS)
+    if not component:
+        return False
+    if len(component) == 1:
+        return component in _SINGLE_UNIT_SYMBOLS
+    return bool(_UNIT_ONLY_RE.match(component))
+
+
+def is_compound_unit(tok: str) -> bool:
+    parts = _COMPOUND_UNIT_SPLIT_RE.split(tok)
+    return len(parts) >= 2 and all(_unit_component_ok(p) for p in parts)
 
 _ORDINAL_RE = re.compile(r"^-?\d+(?:st|nd|rd|th)$", re.IGNORECASE)
 
@@ -464,9 +481,10 @@ def _is_measurement(tok: str) -> bool:
     if f"°{unit_suffix}" in ("°C", "°F"):
         return True
     # "5m²" / "5s⁻¹": the superscript is part of the unit, not of its
-    # name, so compare the base symbol against the unit list.
-    base = unit_suffix.rstrip(_SUPERSCRIPTS)
-    return bool(_UNIT_ONLY_RE.match(base))
+    # name, so compare the base symbol against the unit list. Composite
+    # units ("5m/s", "5kg/m³", "5N·m") are checked component-wise.
+    base = unit_suffix.rstrip(_SUPERSCRIPT_CHARS)
+    return bool(_UNIT_ONLY_RE.match(base)) or is_compound_unit(base)
 
 
 def is_unit_token(tok: str) -> bool:
@@ -481,7 +499,7 @@ def is_unit_token(tok: str) -> bool:
     # the preposition and appears in nearly every paragraph.
     if tok.lower() == "in":
         return False
-    return bool(_UNIT_ONLY_RE.match(tok))
+    return bool(_UNIT_ONLY_RE.match(tok)) or is_compound_unit(tok)
 
 
 def is_symbol_token(tok: str) -> bool:
@@ -544,22 +562,30 @@ def is_equation_heavy_block(block: Block, threshold: float = 0.55) -> bool:
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
-# Trailing punctuation
+# Edge punctuation
 #
-# Tokens carry their trailing punctuation ("°F.", "5kg,", "42.", ")Smith,").
-# Every "is this token X?" check in classify_span wants the punctuation-
-# stripped form, but the span text the preview renders must stay original.
-# Strip here, once, and use `stripped` everywhere below.
+# Tokens carry punctuation from either edge: "°F.", "5kg,", "42.",
+# "(Smith,", and — the case that exposed this — "(26°C),". Every "is this
+# token X?" check in classify_span wants the punctuation-stripped form,
+# but the span text the preview renders must stay original. Strip here,
+# once, and use `stripped` everywhere below.
+#
+# Leading brackets/quotes matter: a temperature inside parentheses is
+# still a measurement, not an equation. The old trailing-only strip left
+# "(26°C)" unmatched, so the "°" in MATH_SYMBOLS made it I-EQUATION while
+# "40°C," counted. Strip both edges so bracket position cannot change a
+# token's category.
 # ---------------------------------------------------------------------------
 
 _TRAILING_PUNCT = '.,;:!?)]}\'"\u2019\u201d\u00bb\u203a'
+_LEADING_PUNCT = "([{'\"" + "\u2018\u201c\u00ab\u2039"
 
 
 def _strip_trailing_punct(tok: str) -> str:
-    stripped = tok.rstrip(_TRAILING_PUNCT)
+    stripped = tok.strip(_TRAILING_PUNCT + _LEADING_PUNCT)
     # "°F." -> "°F" ✓
     # "5kg," -> "5kg" ✓
-    # "42." -> "42" ✓
+    # "(26°C)," -> "26°C" ✓
     # ".." -> "" (empty; classify_span falls through to symbol check on
     #            the ORIGINAL token, which is correct for pure punct)
     return stripped

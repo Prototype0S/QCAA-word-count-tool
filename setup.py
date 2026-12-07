@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 import urllib.request
@@ -11,7 +10,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TOOL = HERE / "qcaa_word_count.py"
 PKG = HERE / "qcaa_word_count"
-OLD_VENV = HERE / ".venv"
 
 PYTHON_DOWNLOADS_URL = "https://www.python.org/downloads/"
 EOL_API_URL = "https://endoflife.date/api/python.json"
@@ -133,14 +131,22 @@ def check_python_version() -> None:
 # ---------------------------------------------------------------------------
 
 def main(argv: list[str]) -> int:
+    if sys.version_info < (3, 10):
+        fail(
+            "This tool needs Python 3.10 or newer.\n\n"
+            f"  You are running {sys.version.split()[0]}.\n"
+            f"  Install Python from {PYTHON_DOWNLOADS_URL} and tick\n"
+            '  "Add Python to PATH" on Windows.'
+        )
     if not TOOL.is_file():
         fail("qcaa_word_count.py is missing. Keep the whole project together.")
     if not (PKG / "__init__.py").is_file():
         fail("The qcaa_word_count/ package is missing or incomplete.")
 
-    if OLD_VENV.exists():
-        shutil.rmtree(OLD_VENV, ignore_errors=True)
-
+    # Never delete the project's .venv: advanced.md documents using it, and
+    # wiping it here destroyed the environment on every launcher run. The
+    # launcher always uses the interpreter that invoked setup.py, so a
+    # virtualenv is not needed (and must not be touched) here.
     python = sys.executable
     if not has_docx(python):
         if not install_docx(python):

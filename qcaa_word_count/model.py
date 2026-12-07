@@ -161,13 +161,6 @@ class Block:
             return self.raw_text
         return "".join(s.text for s in self.spans)
 
-    @property
-    def is_regionally_excluded(self) -> bool:
-        return (
-            self.region_record.decision == Decision.EXCLUDE
-            and self.region_record.source != "manual"
-        )
-
     def iter_word_spans(self):
         for s in self.spans:
             if s.counts_as_word:

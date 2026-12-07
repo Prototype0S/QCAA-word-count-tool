@@ -1,6 +1,8 @@
 """The main pipeline: ingest → decisions → interactive → count → output."""
 from __future__ import annotations
 
+import copy
+import functools
 import os
 import time
 
@@ -85,8 +87,36 @@ def _apply_user_overrides(document: Document, overrides: dict) -> dict:
             if table.answer is not None:
                 apply_table_answer(
                     table, table.answer, reason="Reapplied saved decision",
+                    source=table.answer_record.source,
                 )
         apply_citation_exclusions(document)
+
+    # ---- Table overrides ---------------------------------------------
+    # Apply these BEFORE span overrides: a table answer reclassifies every
+    # cell span, so a per-word toggle inside the table would otherwise be
+    # wiped. The preview treats a span override as the winner, and the
+    # server must agree with it.
+    for key, answer in table_overrides.items():
+        if answer not in ("count_all", "exclude_all", "headers_only"):
+            stats["skipped"] += 1
+            continue
+        try:
+            table_idx = int(key)
+        except (ValueError, TypeError):
+            stats["skipped"] += 1
+            continue
+        table = next((t for t in document.tables if t.table_index == table_idx),
+                     None)
+        if table is None:
+            stats["skipped"] += 1
+            continue
+
+        apply_table_answer(
+            table, TableAnswer(answer),
+            reason="User choice from HTML preview",
+        )
+        table.answer = TableAnswer(answer)
+        stats["tables"] += 1
 
     # ---- Index every span by (block_index, char_start) ---------------
     spans_by_id: dict[str, object] = {}
@@ -127,29 +157,6 @@ def _apply_user_overrides(document: Document, overrides: dict) -> dict:
             source="manual",
         )
         stats["spans"] += 1
-
-    # ---- Table overrides ---------------------------------------------
-    for key, answer in table_overrides.items():
-        if answer not in ("count_all", "exclude_all", "headers_only"):
-            stats["skipped"] += 1
-            continue
-        try:
-            table_idx = int(key)
-        except (ValueError, TypeError):
-            stats["skipped"] += 1
-            continue
-        table = next((t for t in document.tables if t.table_index == table_idx),
-                     None)
-        if table is None:
-            stats["skipped"] += 1
-            continue
-
-        apply_table_answer(
-            table, TableAnswer(answer),
-            reason="User choice from HTML preview",
-        )
-        table.answer = TableAnswer(answer)
-        stats["tables"] += 1
 
     # ---- Block overrides (captions, appendixes, text boxes, regions) --
     if block_overrides:
@@ -309,6 +316,25 @@ def _prepare(path: str) -> Document:
     return document
 
 
+@functools.lru_cache(maxsize=4)
+def _prepare_cached(path: str, mtime_ns: int, size: int) -> Document:
+    """Pristine parse for the preview's recompute path.
+
+    Every click used to re-parse and re-classify the whole .docx. The
+    cached document is never handed out directly: callers get a deepcopy
+    so decision application cannot mutate the cache. The file's mtime and
+    size are part of the key, so an edited document is re-parsed.
+    """
+    return _prepare(path)
+
+
+def _prepare_copy(path: str) -> Document:
+    stat = os.stat(path)
+    return copy.deepcopy(_prepare_cached(
+        os.path.abspath(path), stat.st_mtime_ns, stat.st_size,
+    ))
+
+
 def _print_summary_line(document: Document) -> None:
     math_total = sum(b.math_object_count for b in document.blocks)
     line = f"  {len(document.blocks)} paragraph(s), {len(document.tables)} table(s)"
@@ -409,16 +435,20 @@ def run(path: str, *, mode: str = "interactive",
     # In browser mode the document still needs a complete set of
     # decisions before it can be rendered; suggestions are applied and
     # every one of them stays overridable in the page.
-    browser_decisions = serve and mode in ("review", "include-all",
-                                           "preview", "check")
+    # --summary is the fast best-estimate: the same suggested defaults as
+    # --review's starting state, without opening anything. --include-all
+    # is the explicit count-everything mode. --preview-only shows the
+    # suggested state and never commits it.
+    browser_decisions = serve and mode in ("review", "preview", "check")
     if mode == "summary":
+        resolve_all(document, suggestions_only=True)
+    elif mode == "include-all":
+        print()
+        print(f"{bold('Mode:')} {green('Include everything (auto-accept all)')}")
+        print()
         resolve_all(document, auto_accept=True)
-    elif mode in ("preview", "include-all"):
-        if mode == "include-all":
-            print()
-            print(f"{bold('Mode:')} {green('Include everything (auto-accept all)')}")
-            print()
-        resolve_all(document, auto_accept=True)
+    elif mode == "preview":
+        resolve_all(document, suggestions_only=True)
     elif browser_decisions:
         resolve_all(document, suggestions_only=True)
     else:
@@ -427,14 +457,21 @@ def run(path: str, *, mode: str = "interactive",
     if overrides:
         _log_override_stats(_apply_user_overrides(document, overrides))
 
+    # A table answer (suggested, auto-accepted or user-chosen) reclassifies
+    # every cell span, which can wipe an I-CITATION decision applied during
+    # _prepare. Re-apply exclusions unconditionally: it is idempotent and
+    # preserves manual per-word overrides.
+    apply_citation_exclusions(document)
+
     # ---- Early-exit: summary mode ----------------------------------
     if mode == "summary":
         result = count_words(document)
         _snapshot_sections(document, result)
         if save:
             _save_or_warn(document, path, result["total"], save)
-        print(grey("  (Fast mode: footnotes counted as body. "
-                   "Use --review for the QCAA-accurate count.)"))
+        print(grey("  (Fast mode: suggested defaults applied — same as "
+                   "--review. Use --review to adjust or --include-all to "
+                   "count everything.)"))
         print()
         print(f"{document.filename}\t{result['total']}")
         return 0
@@ -449,9 +486,12 @@ def run(path: str, *, mode: str = "interactive",
             open_browser=open_browser,
         )
         print()
-        print(f"{bold('HTML preview written to:')} {cyan(html_file)}")
-        print(grey("  (No decisions were saved. Use --review or --include-all "
-                   "to commit.)"))
+        if html_file:
+            print(f"{bold('HTML preview written to:')} {cyan(html_file)}")
+        else:
+            print(yellow("  Couldn't write the HTML preview."))
+        print(grey("  (Preview only: suggested defaults applied, no decisions "
+                   "saved. Use --review to commit.)"))
         return 0
 
     # ---- Normal modes -----------------------------------------------
@@ -511,33 +551,49 @@ def run(path: str, *, mode: str = "interactive",
             f"    and footnotes; the review page lists every one of them."
         ))
 
-    if save and load:
+    # --preview-only never writes decisions, even with --serve: it exists
+    # to show what the tool would do before the user commits.
+    commit = save and mode != "preview"
+    if commit and load:
         # With --no-load the document holds no manual decisions yet, so
         # this write replaced the saved review with an empty one a few
         # hundred milliseconds into the run. The post-session save below
         # still writes, so a fresh session is unaffected.
         _save_or_warn(document, path, result["total"], save)
 
-    print()
-    print_ansi_preview(document)
-    print()
+    # The ANSI preview and full report belong to the committed modes;
+    # preview-only is just the browser view.
+    if mode != "preview":
+        print()
+        print_ansi_preview(document)
+        print()
 
     html_file = html_path or _default_html_path(path)
     if browser_decisions:
         document, result = _run_browser_session(
             path=path, mode=mode, document=document, result=result,
             html_file=html_file, open_browser=open_browser,
-            save=save, load=load,
+            save=commit, load=load,
         )
     else:
-        write_html_preview(
+        written = write_html_preview(
             document, result,
             output_path=html_file,
             open_browser=open_browser,
         )
-        print(f"{bold('HTML preview written to:')} {cyan(html_file)}")
-        if not open_browser:
-            print(grey("  (Browser opening skipped — --no-open was used.)"))
+        if written:
+            print(f"{bold('HTML preview written to:')} {cyan(html_file)}")
+            if not open_browser:
+                print(grey("  (Browser opening skipped — --no-open was used.)"))
+
+    if mode == "preview":
+        print()
+        print(f"{bold('Preview only:')} {bold(str(result['total']))} word(s) "
+              f"under the suggested defaults.")
+        print(grey("  No decisions were saved. Run --review to commit your "
+                   "choices."))
+        return 0
+
     print()
     print_report(document, result)
 
@@ -567,10 +623,10 @@ def recompute_with_overrides(path: str, mode: str, overrides: dict,
     change, so applying it to a freshly parsed document always produces
     the same answer, whatever order the user clicked in.
     """
-    document = _prepare(path)
+    document = _prepare_copy(path)
     _warn_if_docx_changed(
         _load_saved_decisions(document, default_save_path(path), load, path))
-    if mode in ("review", "check"):
+    if mode in ("review", "check", "preview"):
         resolve_all(document, suggestions_only=True)
     else:
         resolve_all(document, auto_accept=True)
@@ -673,22 +729,33 @@ def _run_browser_session(*, path: str, mode: str, document: Document,
         print(yellow(f"  Couldn't start the interactive preview server ({e})."))
         print(grey("  Falling back to the colour-coded preview only; "
                    "re-run with --review to answer prompts in the terminal."))
-        write_html_preview(document, result, output_path=html_file,
-                           open_browser=open_browser)
-        print(f"{bold('HTML preview written to:')} {cyan(html_file)}")
+        written = write_html_preview(document, result, output_path=html_file,
+                                     open_browser=open_browser)
+        if written:
+            print(f"{bold('HTML preview written to:')} {cyan(html_file)}")
         return document, result
 
     try:
         html_text = build_html_preview(document, result,
                                        server_url=server.url,
                                        server_token=server.token)
-        with open(html_file, "w", encoding="utf-8") as f:
-            f.write(html_text)
+        wrote_copy = True
+        try:
+            with open(html_file, "w", encoding="utf-8") as f:
+                f.write(html_text)
+        except OSError as e:
+            wrote_copy = False
+            print(yellow(f"  Couldn't write the static preview copy: {e}"))
         server.set_html(html_text)
         print(f"{bold('Interactive preview:')} {cyan(server.url)}")
-        print(grey("  Make your decisions in the browser. Every change is "
-                   "saved as you go."))
-        print(grey(f"  A copy without the live link is at {html_file}"))
+        if save:
+            print(grey("  Make your decisions in the browser. Every change "
+                       "is saved as you go."))
+        else:
+            print(grey("  Changes update the preview live; nothing is saved "
+                       "in this mode."))
+        if wrote_copy:
+            print(grey(f"  A copy without the live link is at {html_file}"))
         print(grey("  Press Ctrl+C here, or click 'Done' in the page, "
                    "to finish."))
         if open_browser:

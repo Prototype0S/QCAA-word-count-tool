@@ -68,13 +68,33 @@ def _scan_unread_content(doc, document: Document) -> None:
     headers/footers, embedded (altChunk) content and ink are reported in
     the review page instead of disappearing.
     """
-    header_words = 0
-    footer_words = 0
+    def _scan(kind: str) -> int:
+        total = 0
+        try:
+            for section in doc.sections:
+                container = getattr(section, kind)
+                # A linked header is the previous section's part; counting
+                # it again would double-report the same words.
+                if container.is_linked_to_previous:
+                    continue
+                total += _container_word_count(container)
+        except Exception:  # noqa: BLE001 - damaged header must not kill run
+            pass
+        return total
+
+    header_words = _scan("header")
+    footer_words = _scan("footer")
+    # First-page and odd/even headers are separate parts only when the
+    # document actually enables them; scanning them unconditionally would
+    # report text Word does not render.
     try:
-        for section in doc.sections:
-            header_words += _container_word_count(section.header)
-            footer_words += _container_word_count(section.footer)
-    except Exception:  # noqa: BLE001 - a damaged header must not kill the run
+        if any(s.different_first_page_header_footer for s in doc.sections):
+            header_words += _scan("first_page_header")
+            footer_words += _scan("first_page_footer")
+        if doc.settings.odd_and_even_pages_header_footer:
+            header_words += _scan("even_page_header")
+            footer_words += _scan("even_page_footer")
+    except Exception:  # noqa: BLE001
         pass
     if header_words:
         document.notices.append(
@@ -97,6 +117,15 @@ def _scan_unread_content(doc, document: Document) -> None:
     if inks:
         document.notices.append(
             f"{inks} ink annotation(s) were ignored (no textual content).")
+
+    if document.drawings_with_text:
+        # Drawing text (a:t) is extractable but deliberately not counted:
+        # it is usually axis labels/raw data, and OCR/layout inference is
+        # out of scope. Report it so nothing disappears silently.
+        document.notices.append(
+            f"{document.drawings_with_text} drawing(s) contain text that was "
+            f"not extracted (figure/diagram text is not counted; treat these "
+            f"as visual elements).")
 
 
 def _container_word_count(container) -> int:

@@ -2,7 +2,7 @@
 
 Run from the repo root:  python theme-preview/build.py
 Writes theme-preview/<name>.html next to the base preview built from
-qcqa_stress_test.docx. Colours come from the palettes in RUST_PORT.md.
+qcaa_stress_test.docx. Colours come from the palettes in RUST_PORT.md.
 """
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ VARIANTS = {
 
 
 def main() -> None:
-    document = _prepare(os.path.join(HERE, "..", "qcqa_stress_test.docx"))
+    document = _prepare(os.path.join(HERE, "..", "qcaa_stress_test.docx"))
     resolve_all(document, auto_accept=True)
     result = count_words(document)
     base = os.path.join(HERE, "base.html")
